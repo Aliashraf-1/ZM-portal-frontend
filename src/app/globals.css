@@ -1,0 +1,85 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --zd-ink: #10233f;
+  --zd-muted: #63748b;
+  --zd-blue: #1768d2;
+  --zd-cyan: #20b5cc;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  min-height: 100vh;
+  margin: 0;
+  color: var(--zd-ink);
+  background:
+    radial-gradient(circle at 5% 0%, rgba(219, 239, 255, 0.82), transparent 30rem),
+    radial-gradient(circle at 100% 20%, rgba(220, 250, 248, 0.65), transparent 27rem),
+    #f7faff;
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 3px solid rgba(32, 181, 204, 0.45);
+  outline-offset: 3px;
+}
+
+::selection {
+  color: #073b68;
+  background: #bdeeff;
+}
+
+details > summary {
+  list-style: none;
+}
+
+details > summary::-webkit-details-marker {
+  display: none;
+}
+
+@keyframes zd-fade-up {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes zd-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-7px); }
+}
+
+.animate-fade-up {
+  animation: zd-fade-up 480ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+
+.animate-float {
+  animation: zd-float 4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
