@@ -19,3 +19,5 @@ backend/storage/app/public/*
 .env.backup
 .phpunit.result.cache
 /storage/*.key
+backend
+"backend/" 
