@@ -95,6 +95,12 @@ Use this alternative only for a **new, empty database**. Do not import both SQL 
 
 4. Open `http://localhost:3000`. Create a regular account from **Sign up**, or sign in using the bootstrap admin credentials you configured in `backend/.env`.
 
+## Production API routing
+
+The frontend proxies `/api/*` and `/storage/*` through Next.js to the Laravel API. The production default is `https://api.zameendost.online`; set `LARAVEL_API_ORIGIN` to that value in the frontend hosting/build settings before building or restarting the Next.js server. Local development should keep `LARAVEL_API_ORIGIN=http://127.0.0.1:8000` in `.env.local`. These rewrites require the Next.js server runtime; a static-file-only deployment will not execute them.
+
+The Laravel API CORS configuration allows `https://zameendost.online`. Its login endpoint is `POST /api/auth/login`; `/login` is the frontend page, not a Laravel API route.
+
 ## Bootstrap admin credentials
 
 For development only, the seed configuration defaults to:
