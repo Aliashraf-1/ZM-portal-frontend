@@ -1,4 +1,4 @@
-import { apiRequest } from "@/lib/api";
+import { apiRequest, getApiToken } from "@/lib/api";
 
 export async function getTrainingCourses() {
   const response = await apiRequest("training/courses");
@@ -10,6 +10,273 @@ export async function getTrainingCourse(slug) {
   return response.course;
 }
 
+export async function getTrainingTest(slug) {
+  const response = await apiRequest(`training/courses/${encodeURIComponent(slug)}/test`);
+  return response.test;
+}
+
+export async function submitTrainingTest(slug, answers) {
+  return apiRequest(`training/courses/${encodeURIComponent(slug)}/test/submit`, {
+    method: "POST",
+    body: { answers },
+  });
+}
+
+function normalizeLegacyCourse(course, quiz = null) {
+  const sections = (course.subsections || []).map((section) => ({
+    id: section.id,
+    module_id: course.id,
+    slug: section.slug,
+    title: section.title,
+    content: section.content,
+    section_type: "paragraph",
+    callout_tone: "blue",
+    estimated_minutes: section.estimatedMinutes || 10,
+    sort_order: section.sortOrder || 0,
+    is_active: section.isActive !== false,
+    resources: (section.resources || []).map((resource) => ({
+      id: resource.id,
+      module_id: course.id,
+      section_id: section.id,
+      type: resource.type,
+      source: resource.source || (resource.file_path ? "upload" : "url"),
+      title: resource.title,
+      url: resource.url,
+      file_path: resource.file_path || null,
+      duration_minutes: resource.durationMinutes || null,
+      sort_order: resource.sortOrder || 0,
+    })),
+  }));
+  return {
+    id: course.id,
+    slug: course.slug,
+    title: course.title,
+    icon: course.icon,
+    short_description: course.shortDesc || "",
+    hero_heading: course.heroHeading || "",
+    hero_description: course.heroDescription || "",
+    overview: course.overview || "",
+    estimated_minutes: course.estimatedMinutes || 15,
+    sort_order: course.sortOrder || 0,
+    is_active: course.isActive !== false,
+    sections,
+    resources: (course.resources || []).map((resource) => ({
+      id: resource.id,
+      module_id: course.id,
+      section_id: null,
+      type: resource.type,
+      source: resource.source || (resource.file_path ? "upload" : "url"),
+      title: resource.title,
+      url: resource.url,
+      file_path: resource.file_path || null,
+      duration_minutes: resource.durationMinutes || null,
+      sort_order: resource.sortOrder || 0,
+    })),
+    // Applicant quizzes use a separate legacy schema; don't silently expose or modify one as a module test.
+    test: null,
+    legacyQuiz: quiz,
+  };
+}
+
+export async function getAdminModules() {
+  const response = await apiRequest("admin/training-modules");
+  return response.modules || [];
+}
+
+export async function getAdminModule(identifier) {
+  if (/^\d+$/.test(String(identifier))) {
+    const response = await apiRequest(`admin/training-modules/${identifier}`);
+    return response.module;
+  }
+  // Keep bookmarked /admin/trainings/{old-course-slug} links working while the route moves to [id].
+  const response = await apiRequest(`admin/courses/${encodeURIComponent(identifier)}`);
+  return normalizeLegacyCourse(response.course);
+}
+
+export async function createTrainingModule(data) {
+  const response = await apiRequest("admin/training-modules", { method: "POST", body: data });
+  return response.module;
+}
+
+export async function updateTrainingModule(id, data) {
+  const response = await apiRequest(`admin/training-modules/${id}`, { method: "PUT", body: data });
+  return response.module;
+}
+
+export async function deleteTrainingModule(id) {
+  return apiRequest(`admin/training-modules/${id}`, { method: "DELETE" });
+}
+
+export async function reorderTrainingModules(ids) {
+  const response = await apiRequest("admin/training-modules/reorder", { method: "POST", body: { ids } });
+  return response.modules || [];
+}
+
+export async function createTrainingSection(moduleId, data) {
+  const response = await apiRequest(`admin/training-modules/${moduleId}/sections`, { method: "POST", body: data });
+  return response.section;
+}
+
+export async function updateTrainingSection(id, data) {
+  const response = await apiRequest(`admin/training-sections/${id}`, { method: "PUT", body: data });
+  return response.section;
+}
+
+export async function deleteTrainingSection(id) {
+  return apiRequest(`admin/training-sections/${id}`, { method: "DELETE" });
+}
+
+export async function reorderTrainingSections(moduleId, ids) {
+  const response = await apiRequest(`admin/training-modules/${moduleId}/sections/reorder`, { method: "POST", body: { ids } });
+  return response.sections || [];
+}
+
+export async function getTrainingResources(moduleId) {
+  const response = await apiRequest(`admin/training-modules/${moduleId}/resources`);
+  return response.resources || [];
+}
+
+export async function createTrainingResource(moduleId, data) {
+  const response = await apiRequest(`admin/training-modules/${moduleId}/resources`, { method: "POST", body: data });
+  return response.resource;
+}
+
+function xhrRequest(path, body, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/${String(path).replace(/^\/+/, "")}`);
+    xhr.setRequestHeader("Accept", "application/json");
+    const token = getApiToken();
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && typeof onProgress === "function") onProgress(event.loaded, event.total);
+    };
+    xhr.onerror = () => reject(new Error("The upload connection was interrupted. Check your network and try again."));
+    xhr.onload = () => {
+      let payload = null;
+      try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { payload = null; }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        const validation = payload?.errors ? Object.values(payload.errors).flat()[0] : null;
+        const error = new Error(validation || payload?.message || `Upload failed (${xhr.status}).`);
+        error.status = xhr.status;
+        error.payload = payload;
+        reject(error);
+        return;
+      }
+      resolve(payload);
+    };
+    xhr.send(body);
+  });
+}
+
+function makeUploadId() {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (character) => {
+    const random = Math.random() * 16 | 0;
+    return (character === "x" ? random : (random & 0x3 | 0x8)).toString(16);
+  });
+}
+
+export async function uploadTrainingResource({ moduleId, file, type, title, sectionId = null, durationMinutes = null, onProgress = () => {} }) {
+  if (!file) throw new Error("Choose a file before uploading.");
+  const details = { type, title: title || file.name.replace(/\.[^.]+$/, ""), section_id: sectionId || "", duration_minutes: durationMinutes || "" };
+
+  if (file.size <= 8 * 1024 * 1024) {
+    const form = new FormData();
+    Object.entries(details).forEach(([key, value]) => { if (value !== "") form.append(key, String(value)); });
+    form.append("file", file, file.name);
+    const response = await xhrRequest(`admin/training-modules/${moduleId}/resources/upload`, form, (loaded, total) => onProgress(Math.round((loaded / total) * 100)));
+    onProgress(100);
+    return response.resource;
+  }
+
+  const uploadId = makeUploadId();
+  const chunkSize = 5 * 1024 * 1024;
+  const totalChunks = Math.ceil(file.size / chunkSize);
+  for (let index = 0; index < totalChunks; index += 1) {
+    const start = index * chunkSize;
+    const chunk = file.slice(start, Math.min(file.size, start + chunkSize), file.type || "application/octet-stream");
+    const form = new FormData();
+    form.append("upload_id", uploadId);
+    form.append("chunk_index", String(index));
+    form.append("total_chunks", String(totalChunks));
+    form.append("file", chunk, `${file.name}.part`);
+    await xhrRequest("admin/uploads/chunk", form, (loaded) => onProgress(Math.min(99, Math.round(((start + loaded) / file.size) * 100))));
+  }
+
+  const response = await apiRequest("admin/uploads/complete", {
+    method: "POST",
+    body: {
+      upload_id: uploadId,
+      total_chunks: totalChunks,
+      file_name: file.name,
+      module_id: moduleId,
+      type,
+      title: details.title,
+      ...(sectionId ? { section_id: sectionId } : {}),
+      ...(durationMinutes ? { duration_minutes: durationMinutes } : {}),
+    },
+  });
+  onProgress(100);
+  return response.resource;
+}
+
+export async function updateTrainingResource(id, data) {
+  const response = await apiRequest(`admin/training-resources/${id}`, { method: "PUT", body: data });
+  return response.resource;
+}
+
+export async function deleteTrainingResource(id) {
+  return apiRequest(`admin/training-resources/${id}`, { method: "DELETE" });
+}
+
+export async function reorderTrainingResources(moduleId, ids, sectionId = null) {
+  const response = await apiRequest(`admin/training-modules/${moduleId}/resources/reorder`, {
+    method: "POST",
+    body: { ids, ...(sectionId ? { section_id: sectionId } : {}) },
+  });
+  return response.resources || [];
+}
+
+export async function getAdminTrainingTest(moduleId) {
+  const response = await apiRequest(`admin/training-modules/${moduleId}/test`);
+  return response.test;
+}
+
+export async function createAdminTrainingTest(moduleId, data) {
+  const response = await apiRequest(`admin/training-modules/${moduleId}/test`, { method: "POST", body: data });
+  return response.test;
+}
+
+export async function updateAdminTrainingTest(moduleId, data) {
+  const response = await apiRequest(`admin/training-modules/${moduleId}/test`, { method: "PUT", body: data });
+  return response.test;
+}
+
+export async function deleteAdminTrainingTest(moduleId) {
+  return apiRequest(`admin/training-modules/${moduleId}/test`, { method: "DELETE" });
+}
+
+export async function createTrainingQuestion(moduleId, data) {
+  const response = await apiRequest(`admin/training-modules/${moduleId}/test/questions`, { method: "POST", body: data });
+  return response.question;
+}
+
+export async function updateTrainingQuestion(id, data) {
+  const response = await apiRequest(`admin/training-questions/${id}`, { method: "PUT", body: data });
+  return response.question;
+}
+
+export async function deleteTrainingQuestion(id) {
+  return apiRequest(`admin/training-questions/${id}`, { method: "DELETE" });
+}
+
+export async function reorderTrainingQuestions(testId, ids) {
+  const response = await apiRequest(`admin/training-tests/${testId}/questions/reorder`, { method: "POST", body: { ids } });
+  return response.test;
+}
+
+// Legacy course editor endpoints remain for bookmarks and installed clients.
 export async function getAdminCourses() {
   const response = await apiRequest("admin/courses");
   return response.courses || [];
@@ -24,7 +291,7 @@ export async function updateCourse(slug, data) {
   return apiRequest(`admin/courses/${encodeURIComponent(slug)}`, { method: "PUT", body: data });
 }
 
-export async function uploadTrainingResource(slug, { type, title, url, file, subsectionSlug }) {
+export async function uploadLegacyTrainingResource(slug, { type, title, url, file, subsectionSlug }) {
   const body = new FormData();
   body.append("type", type);
   body.append("title", title);
@@ -34,15 +301,11 @@ export async function uploadTrainingResource(slug, { type, title, url, file, sub
   return apiRequest(`admin/courses/${encodeURIComponent(slug)}/resources`, { method: "POST", body });
 }
 
-export async function reorderTrainingResources(slug, ids, subsectionSlug = null) {
+export async function reorderLegacyTrainingResources(slug, ids, subsectionSlug = null) {
   return apiRequest(`admin/courses/${encodeURIComponent(slug)}/resources/order`, {
     method: "PUT",
     body: { ids, subsection_slug: subsectionSlug },
   });
-}
-
-export async function deleteTrainingResource(id) {
-  return apiRequest(`admin/resources/${id}`, { method: "DELETE" });
 }
 
 export async function getAdminQuiz(slug) {
