@@ -1,5 +1,5 @@
 /** @type {import('next').NextConfig} */
-const apiOrigin = (process.env.LARAVEL_API_ORIGIN || "https://api.zmdost.com").replace(/\/$/, "");
+const apiOrigin = (process.env.LARAVEL_API_ORIGIN || "https://api.zameendost.online").replace(/\/$/, "");
 
 const nextConfig = {
   async rewrites() {

@@ -8,6 +8,7 @@ import { X } from "lucide-react";
 const links = [
   { href: "/admin", label: "Overview" },
   { href: "/admin/trainings", label: "Trainings" },
+  { href: "/admin/training-analytics", label: "Training analytics" },
   { href: "/admin/users", label: "Users" },
   { href: "/admin/applications", label: "Applications" },
 ];
