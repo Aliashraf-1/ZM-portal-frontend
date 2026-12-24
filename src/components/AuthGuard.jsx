@@ -35,24 +35,36 @@ export default function AuthGuard({ children, adminOnly = false }) {
 
   const checkAccess = useCallback(async () => {
     setStatus("loading");
-    try {
-      const user = await refreshCurrentUser();
-      if (!user) {
-        router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+    // Retry transient backend failures a few times before declaring the backend offline.
+    // The Next.js /api proxy can momentarily fail (cold start, backend restart) even though
+    // the backend is reachable; a short retry avoids flashing the "Backend connection
+    // unavailable" screen for a transient hiccup.
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const user = await refreshCurrentUser();
+        if (!user) {
+          router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+          return;
+        }
+        if (adminOnly && user.role !== "admin") {
+          router.replace("/training");
+          return;
+        }
+        setStatus("authorized");
         return;
-      }
-      if (adminOnly && user.role !== "admin") {
-        router.replace("/training");
-        return;
-      }
-      setStatus("authorized");
-    } catch (error) {
-      if (error.status === 401 || error.status === 403) {
-        router.replace(`/login?next=${encodeURIComponent(pathname)}`);
-      } else {
-        setStatus("offline");
+      } catch (error) {
+        // Auth errors redirect immediately; only network/server errors are retried.
+        if (error.status === 401 || error.status === 403) {
+          router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+          return;
+        }
+        if (attempt < maxAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+        }
       }
     }
+    setStatus("offline");
   }, [adminOnly, pathname, router]);
 
   useEffect(() => {

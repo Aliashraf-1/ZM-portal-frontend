@@ -2,12 +2,12 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, CheckCircle2, Clock3, Download, ExternalLink, FileText, Image as ImageIcon, Maximize2, PlayCircle, X } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Clock3, Download, ExternalLink, FileText, Image as ImageIcon, LockKeyhole, Maximize2, PlayCircle, ShieldCheck, X } from "lucide-react";
 import { VideoPlayer } from "vidflowx";
 import "vidflowx/styles.css";
 import AuthGuard from "@/components/AuthGuard";
 import { getCurrentUser } from "@/lib/auth";
-import { getTrainingCourse, submitTrainingTest } from "@/lib/content";
+import { getTrainingCourse, submitTrainingTest, submitTrainingTestById } from "@/lib/content";
 import { recordTime } from "@/lib/progress";
 import { CourseIcon } from "@/lib/icons";
 
@@ -30,11 +30,63 @@ function safeUrl(value) {
   }
 }
 
-function VideoResource({ resource }) {
+// ---- Single-video-at-a-time controller (#3) ----
+// A module-level registry shared by every <VideoResource> on the page. When one video starts
+// playing, every other registered video on the page is paused. This fixes the bug where
+// multiple videos could play simultaneously.
+const videoRegistry = new Map();
+let activeVideoKey = null;
+
+function pauseVideo(key) {
+  const entry = videoRegistry.get(key);
+  if (!entry) return;
+  try {
+    const el = entry.api?.getVideoElement?.();
+    if (el && typeof el.pause === "function") el.pause();
+  } catch {
+    // ignore
+  }
+}
+
+function pauseAllExcept(callerKey) {
+  videoRegistry.forEach((entry, key) => {
+    if (key !== callerKey) pauseVideo(key);
+  });
+}
+
+function useVideoController(resourceId) {
   const playerRef = useRef(null);
+
+  const register = useCallback((api) => {
+    playerRef.current = api;
+    videoRegistry.set(resourceId, { api });
+    return () => {
+      if (videoRegistry.get(resourceId)?.api === api) videoRegistry.delete(resourceId);
+      if (playerRef.current === api) playerRef.current = null;
+      if (activeVideoKey === resourceId) {
+        activeVideoKey = null;
+      }
+    };
+  }, [resourceId]);
+
+  const requestPlay = useCallback(() => {
+    if (activeVideoKey && activeVideoKey !== resourceId) {
+      pauseAllExcept(resourceId);
+    }
+    activeVideoKey = resourceId;
+  }, [resourceId]);
+
+  return { playerRef, register, requestPlay };
+}
+
+function VideoResource({ resource, course }) {
+  const { playerRef, register, requestPlay } = useVideoController(resource.id);
   const [volume, setVolume] = useState(1);
   const [error, setError] = useState("");
   const url = safeUrl(resource.url);
+  const locked = resource.isUnlocked === false;
+  const requiredMinutes = Number(resource.requiredMinutes || 0);
+  const progressSeconds = Number(resource.progressSeconds || 0);
 
   if (!url) return <div className="rounded-xl bg-rose-50 p-4 text-sm text-rose-700">This video URL is invalid or unavailable.</div>;
 
@@ -47,44 +99,73 @@ function VideoResource({ resource }) {
     <article className="overflow-hidden rounded-2xl border border-white/80 bg-white/80 shadow-lg shadow-blue-950/5 backdrop-blur">
       <div className="flex items-center gap-2 px-4 pt-4 text-xs font-bold uppercase tracking-[0.16em] text-blue-700"><PlayCircle size={15} /> Video lesson</div>
       <div className="mt-3 aspect-video w-full overflow-hidden bg-slate-950">
-        <VideoPlayer
-          ref={playerRef}
-          src={url}
-          controls
-          keyboardShortcuts
-          seekStep={10}
-          playbackSpeeds={[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]}
-          aspectRatio="16:9"
-          width="100%"
-          height="100%"
-          responsive
-          playsInline
-          preload="metadata"
-          theme={{ mode: "dark", colors: { primary: "#2563eb", progressFilled: "#06b6d4" }, borderRadius: 10 }}
-          onError={() => setError("The video could not be loaded. Check the file or source URL.")}
-          onVolumeChange={syncVolume}
-        />
+        {locked ? (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-slate-900 text-slate-400"><LockKeyhole size={28} /><span className="text-xs font-semibold">Locked — complete the previous resource</span></div>
+        ) : (
+          <VideoPlayer
+            ref={register}
+            src={url}
+            controls
+            keyboardShortcuts
+            seekStep={10}
+            playbackSpeeds={[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]}
+            aspectRatio="16:9"
+            width="100%"
+            height="100%"
+            responsive
+            playsInline
+            preload="metadata"
+            theme={{ mode: "dark", colors: { primary: "#2563eb", progressFilled: "#06b6d4" }, borderRadius: 10 }}
+            onError={() => setError("The video could not be loaded. Check the file or source URL.")}
+            onPlay={requestPlay}
+            onVolumeChange={syncVolume}
+          />
+        )}
       </div>
+      {locked && (
+        <div className="mx-4 mb-3 flex items-center gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+          <LockKeyhole size={14} /> Complete the previous resource to unlock this video.
+        </div>
+      )}
       <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0"><h3 className="truncate text-sm font-extrabold text-slate-900">{resource.title}</h3>{resource.durationMinutes && <p className="mt-1 text-xs text-slate-500">{resource.durationMinutes} min</p>}</div>
-        <label className="flex min-h-11 w-full items-center gap-3 rounded-xl bg-slate-50 px-3 text-xs font-semibold text-slate-600 sm:w-52" aria-label="Video volume">
+        <div className="min-w-0"><h3 className="truncate text-sm font-extrabold text-slate-900">{resource.title}</h3>
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            {resource.durationMinutes && <span>{resource.durationMinutes} min</span>}
+            {requiredMinutes > 0 && <span className="inline-flex items-center gap-1"><Clock3 size={12} /> {formatMinutes(requiredMinutes * 60)} required</span>}
+            {progressSeconds > 0 && <span className="text-blue-700">{formatMinutes(progressSeconds)} spent</span>}
+            {resource.isCompleted && <span className="inline-flex items-center gap-1 text-emerald-700"><CheckCircle2 size={12} /> Done</span>}
+          </div>
+        </div>
+        {!locked && <label className="flex min-h-11 w-full items-center gap-3 rounded-xl bg-slate-50 px-3 text-xs font-semibold text-slate-600 sm:w-52" aria-label="Video volume">
           <span>Volume</span><input type="range" min="0" max="1" step="0.05" value={volume} onChange={(event) => { const nextVolume = Number(event.currentTarget.value); setVolume(nextVolume); playerRef.current?.setVolume?.(nextVolume); }} className="h-6 min-w-0 flex-1 accent-blue-700" />
-        </label>
+        </label>}
       </div>
       {error && <p className="px-4 pb-4 text-sm text-amber-700" role="status">{error}</p>}
+      {resource.tests?.length > 0 && <ResourceTests tests={resource.tests} courseSlug={course.slug} />}
     </article>
   );
 }
 
-function PdfResource({ resource }) {
+function PdfResource({ resource, course }) {
   const url = safeUrl(resource.url);
+  const locked = resource.isUnlocked === false;
+  const requiredMinutes = Number(resource.requiredMinutes || 0);
+  const progressSeconds = Number(resource.progressSeconds || 0);
   return (
     <article className="overflow-hidden rounded-2xl border border-white/80 bg-white/80 shadow-lg shadow-blue-950/5 backdrop-blur">
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
-        <div className="flex min-w-0 items-center gap-3"><span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-700"><FileText size={21} /></span><div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-blue-700">PDF resource</p><h3 className="mt-1 truncate font-bold text-slate-900">{resource.title}</h3></div></div>
-        {url && <div className="flex flex-wrap gap-2"><a href={url} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-bold text-white"><ExternalLink size={14} /> Open in new tab</a><a href={url} download className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-blue-100 bg-blue-50 px-4 py-2.5 text-xs font-bold text-blue-700"><Download size={14} /> Download</a></div>}
+        <div className="flex min-w-0 items-center gap-3"><span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-700"><FileText size={21} /></span><div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-blue-700">PDF resource</p><h3 className="mt-1 truncate font-bold text-slate-900">{resource.title}</h3>
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            {requiredMinutes > 0 && <span className="inline-flex items-center gap-1"><Clock3 size={12} /> {formatMinutes(requiredMinutes * 60)} required</span>}
+            {progressSeconds > 0 && <span className="text-blue-700">{formatMinutes(progressSeconds)} spent</span>}
+            {resource.isCompleted && <span className="inline-flex items-center gap-1 text-emerald-700"><CheckCircle2 size={12} /> Done</span>}
+          </div>
+        </div></div>
+        {url && !locked && <div className="flex flex-wrap gap-2"><a href={url} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-bold text-white"><ExternalLink size={14} /> Open in new tab</a><a href={url} download className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-blue-100 bg-blue-50 px-4 py-2.5 text-xs font-bold text-blue-700"><Download size={14} /> Download</a></div>}
       </div>
-      {url && <details className="border-t border-slate-100"><summary className="min-h-11 cursor-pointer px-5 py-3 text-xs font-semibold text-slate-500">Preview document</summary><iframe src={url} title={resource.title} className="h-[min(70vh,620px)] w-full border-t border-slate-100 bg-white" loading="lazy" /></details>}
+      {locked && <div className="mx-4 mb-3 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800"><LockKeyhole size={14} className="mr-1 inline" /> Complete the previous resource to unlock this document.</div>}
+      {url && !locked && <details className="border-t border-slate-100"><summary className="min-h-11 cursor-pointer px-5 py-3 text-xs font-semibold text-slate-500">Preview document</summary><iframe src={url} title={resource.title} className="h-[min(70vh,620px)] w-full border-t border-slate-100 bg-white" loading="lazy" /></details>}
+      {resource.tests?.length > 0 && <ResourceTests tests={resource.tests} courseSlug={course.slug} />}
     </article>
   );
 }
@@ -105,14 +186,23 @@ function ImageResource({ resource }) {
   );
 }
 
-function ResourceSequence({ resources = [], label = "Training" }) {
+function ResourceSequence({ resources = [], course }) {
   if (!resources.length) return <div className="rounded-2xl border border-dashed border-slate-200 bg-white/55 p-5 text-sm text-slate-500">No videos, documents, or images have been added to this section yet.</div>;
   return <div className="space-y-4">{resources.map((resource) => {
-    if (resource.type === "video") return <VideoResource key={resource.id} resource={resource} />;
-    if (resource.type === "pdf") return <PdfResource key={resource.id} resource={resource} />;
-    if (resource.type === "image") return <ImageResource key={resource.id} resource={resource} label={label} />;
+    if (resource.type === "video") return <div key={resource.id} data-resource-id={resource.id}><VideoResource resource={resource} course={course} /></div>;
+    if (resource.type === "pdf") return <div key={resource.id} data-resource-id={resource.id}><PdfResource resource={resource} course={course} /></div>;
+    if (resource.type === "image") return <div key={resource.id} data-resource-id={resource.id}><ImageResource resource={resource} /></div>;
     return null;
   })}</div>;
+}
+
+function ResourceTests({ tests, courseSlug }) {
+  return (
+    <div className="mt-3 border-t border-slate-100 bg-slate-50/60 px-4 py-3">
+      <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-slate-500">Test after this resource</p>
+      <div className="space-y-3">{tests.map((test) => <TestRunner key={test.id} test={test} courseSlug={courseSlug} compact />)}</div>
+    </div>
+  );
 }
 
 function SectionContent({ section }) {
@@ -129,6 +219,52 @@ function SectionContent({ section }) {
     return <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-md shadow-blue-950/5 backdrop-blur sm:p-6"><h2 className="text-xl font-black text-slate-950">{section.title}</h2><ul className="mt-4 space-y-3">{items.map((item, index) => <li key={`${index}-${item}`} className="flex gap-3 text-sm leading-6 text-slate-700"><span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-gradient-to-r from-blue-600 to-cyan-500" /><span>{item}</span></li>)}</ul></div>;
   }
   return <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-md shadow-blue-950/5 backdrop-blur sm:p-6"><h2 className="text-xl font-black text-slate-950">{section.title}</h2><p className="mt-3 whitespace-pre-line text-sm leading-7 text-slate-600">{text}</p></div>;
+}
+
+function TestRunner({ test, courseSlug, compact = false }) {
+  const [answers, setAnswers] = useState({});
+  const [result, setResult] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const isById = test.placementType && test.placementType !== "module";
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const response = isById
+        ? await submitTrainingTestById(test.id, answers)
+        : await submitTrainingTest(courseSlug, answers);
+      setResult(response.result);
+    } catch (requestError) {
+      setError(requestError.message || "Could not submit the test.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function reset() {
+    setAnswers({});
+    setResult(null);
+    setError("");
+  }
+
+  return (
+    <section className={compact ? "" : "mt-9 rounded-2xl border border-white/80 bg-white/85 p-5 shadow-xl shadow-blue-950/5 backdrop-blur sm:p-7"}>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Knowledge check</p><h2 className="mt-1 text-xl font-black tracking-tight text-slate-950">{test.title}</h2>{test.description && <p className="mt-2 max-w-3xl whitespace-pre-line text-sm leading-6 text-slate-600">{test.description}</p>}</div><span className="shrink-0 rounded-full bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700">Pass mark {test.passPercentage}%</span></div>
+      {result && <div className={`mt-4 rounded-2xl border p-4 ${result.passed ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`} role="status"><div className="flex flex-wrap items-center gap-3"><span className={`text-base font-black ${result.passed ? "text-emerald-800" : "text-amber-900"}`}>{result.passed ? "Passed" : "Not quite — try again"}</span><span className="rounded-full bg-white/80 px-3 py-1.5 text-sm font-extrabold text-slate-800">Score {result.score}%</span></div>{result.passed ? <p className="mt-3 text-sm font-semibold text-emerald-800">Test passed.</p> : <button type="button" onClick={reset} className="mt-3 min-h-11 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white">Retry test</button>}</div>}
+      {error && <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">{error}</div>}
+      {!result && <form onSubmit={submit} className="mt-4 space-y-3">{test.questions?.map((question, index) => <fieldset key={question.id} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+        <legend className="sr-only">Question {index + 1}</legend>
+        <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Question {index + 1} · {question.points} {question.points === 1 ? "point" : "points"}</p>
+        <h3 className="mt-2 text-base font-extrabold leading-6 text-slate-900">{question.question}</h3>
+        {question.questionType === "multiple_choice" && <div className="mt-3 grid gap-2">{(question.options || []).map((option) => <label key={option} className="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm text-slate-700 hover:border-blue-200"><input type="radio" name={`q-${question.id}-${test.id}`} value={option} checked={answers[question.id] === option} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="h-4 w-4 accent-blue-700" />{option}</label>)}</div>}
+        {question.questionType === "true_false" && <div className="mt-3 grid grid-cols-2 gap-3">{["True", "False"].map((option) => <button key={option} type="button" aria-pressed={answers[question.id] === option} onClick={() => setAnswers((current) => ({ ...current, [question.id]: option }))} className={`min-h-12 rounded-xl border px-4 py-3 text-sm font-bold transition ${answers[question.id] === option ? "border-blue-600 bg-blue-50 text-blue-800" : "border-slate-200 bg-white text-slate-600 hover:border-blue-200"}`}>{option}</button>)}</div>}
+        {question.questionType === "short_answer" && <label className="mt-3 block"><span className="sr-only">Answer</span><input type="text" value={answers[question.id] || ""} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm" placeholder="Type your answer" autoComplete="off" /></label>}
+      </fieldset>)}<button type="submit" disabled={busy || test.questions?.length === 0} className="min-h-12 w-full rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-900/10 disabled:opacity-60 sm:w-auto">{busy ? "Checking answers..." : "Submit test"}</button></form>}
+    </section>
+  );
 }
 
 function TrainingTest({ course, onCompleted }) {
@@ -165,7 +301,7 @@ function TrainingTest({ course, onCompleted }) {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Knowledge check</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">{test.title}</h2>{test.description && <p className="mt-2 max-w-3xl whitespace-pre-line text-sm leading-6 text-slate-600">{test.description}</p>}</div><span className="shrink-0 rounded-full bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700">Pass mark {test.passPercentage}%</span></div>
       {course.testPassed && !result && <p className="mt-4 inline-flex items-center gap-2 rounded-xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700"><CheckCircle2 size={17} /> You have passed this test.</p>}
       {error && <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">{error}</div>}
-      {result ? <div className={`mt-5 rounded-2xl border p-5 ${result.passed ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`} role="status"><div className="flex flex-wrap items-center gap-3"><span className={`text-lg font-black ${result.passed ? "text-emerald-800" : "text-amber-900"}`}>{result.passed ? "Passed" : "Not quite — try again"}</span><span className="rounded-full bg-white/80 px-3 py-1.5 text-sm font-extrabold text-slate-800">Score {result.score}%</span><span className="text-xs font-semibold text-slate-600">Required {result.passPercentage}%</span></div><ul className="mt-4 space-y-3">{result.questions.map((item) => <li key={item.id} className="rounded-xl bg-white/75 p-3 text-sm"><p className="font-bold text-slate-800">{item.question}</p><p className={`mt-1 ${item.isCorrect ? "text-emerald-700" : "text-rose-700"}`}>{item.isCorrect ? "Correct" : `Your answer: ${item.answer}`}</p>{!item.isCorrect && <p className="mt-1 text-sm font-semibold text-slate-700">Correct answer: {item.correctAnswer}</p>}</li>)}</ul>{result.passed ? <p className="mt-4 text-sm font-semibold text-emerald-800">{result.timeCompleted ? "Your module is complete." : "The test is passed. Finish the time requirement to unlock the next training."}</p> : <button type="button" onClick={reset} className="mt-4 min-h-11 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white">Retry test</button>}</div> : <form onSubmit={submit} className="mt-5 space-y-4">{test.questions?.map((question, index) => <fieldset key={question.id} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5"><legend className="sr-only">Question {index + 1}</legend><p className="text-xs font-bold uppercase tracking-wide text-slate-400">Question {index + 1} · {question.points} {question.points === 1 ? "point" : "points"}</p><h3 className="mt-2 text-base font-extrabold leading-6 text-slate-900">{question.question}</h3>{question.questionType === "multiple_choice" && <div className="mt-3 grid gap-2">{(question.options || []).map((option) => <label key={option} className="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm text-slate-700 hover:border-blue-200"><input type="radio" name={`q-${question.id}`} value={option} checked={answers[question.id] === option} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="h-4 w-4 accent-blue-700" />{option}</label>)}</div>}{question.questionType === "true_false" && <div className="mt-3 grid grid-cols-2 gap-3">{["True", "False"].map((option) => <button key={option} type="button" aria-pressed={answers[question.id] === option} onClick={() => setAnswers((current) => ({ ...current, [question.id]: option }))} className={`min-h-12 rounded-xl border px-4 py-3 text-sm font-bold transition ${answers[question.id] === option ? "border-blue-600 bg-blue-50 text-blue-800" : "border-slate-200 bg-white text-slate-600 hover:border-blue-200"}`}>{option}</button>)}</div>}{question.questionType === "short_answer" && <label className="mt-3 block"><span className="sr-only">Answer</span><input type="text" value={answers[question.id] || ""} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm" placeholder="Type your answer" autoComplete="off" /></label>}</fieldset>)}<button type="submit" disabled={busy || test.questions?.length === 0} className="min-h-12 w-full rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-900/10 disabled:opacity-60 sm:w-auto">{busy ? "Checking answers…" : "Submit test"}</button></form>}
+      {result ? <div className={`mt-5 rounded-2xl border p-5 ${result.passed ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`} role="status"><div className="flex flex-wrap items-center gap-3"><span className={`text-lg font-black ${result.passed ? "text-emerald-800" : "text-amber-900"}`}>{result.passed ? "Passed" : "Not quite — try again"}</span><span className="rounded-full bg-white/80 px-3 py-1.5 text-sm font-extrabold text-slate-800">Score {result.score}%</span><span className="text-xs font-semibold text-slate-600">Required {result.passPercentage}%</span></div><ul className="mt-4 space-y-3">{result.questions.map((item) => <li key={item.id} className="rounded-xl bg-white/75 p-3 text-sm"><p className="font-bold text-slate-800">{item.question}</p><p className={`mt-1 ${item.isCorrect ? "text-emerald-700" : "text-rose-700"}`}>{item.isCorrect ? "Correct" : `Your answer: ${item.answer}`}</p>{!item.isCorrect && <p className="mt-1 text-sm font-semibold text-slate-700">Correct answer: {item.correctAnswer}</p>}</li>)}</ul>{result.passed ? <p className="mt-4 text-sm font-semibold text-emerald-800">{result.timeCompleted ? "Your module is complete." : "The test is passed. Finish the time requirement to unlock the next training."}</p> : <button type="button" onClick={reset} className="mt-4 min-h-11 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white">Retry test</button>}</div> : <form onSubmit={submit} className="mt-5 space-y-4">{test.questions?.map((question, index) => <fieldset key={question.id} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5"><legend className="sr-only">Question {index + 1}</legend><p className="text-xs font-bold uppercase tracking-wide text-slate-400">Question {index + 1} · {question.points} {question.points === 1 ? "point" : "points"}</p><h3 className="mt-2 text-base font-extrabold leading-6 text-slate-900">{question.question}</h3>{question.questionType === "multiple_choice" && <div className="mt-3 grid gap-2">{(question.options || []).map((option) => <label key={option} className="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm text-slate-700 hover:border-blue-200"><input type="radio" name={`q-${question.id}`} value={option} checked={answers[question.id] === option} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="h-4 w-4 accent-blue-700" />{option}</label>)}</div>}{question.questionType === "true_false" && <div className="mt-3 grid grid-cols-2 gap-3">{["True", "False"].map((option) => <button key={option} type="button" aria-pressed={answers[question.id] === option} onClick={() => setAnswers((current) => ({ ...current, [question.id]: option }))} className={`min-h-12 rounded-xl border px-4 py-3 text-sm font-bold transition ${answers[question.id] === option ? "border-blue-600 bg-blue-50 text-blue-800" : "border-slate-200 bg-white text-slate-600 hover:border-blue-200"}`}>{option}</button>)}</div>}{question.questionType === "short_answer" && <label className="mt-3 block"><span className="sr-only">Answer</span><input type="text" value={answers[question.id] || ""} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm" placeholder="Type your answer" autoComplete="off" /></label>}</fieldset>)}<button type="submit" disabled={busy || test.questions?.length === 0} className="min-h-12 w-full rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-900/10 disabled:opacity-60 sm:w-auto">{busy ? "Checking answers..." : "Submit test"}</button></form>}
     </section>
   );
 }
@@ -176,14 +312,15 @@ function CourseView({ slug }) {
   const [error, setError] = useState("");
   const courseRef = useRef(null);
   courseRef.current = course;
+  const isAdmin = Boolean(getCurrentUser()?.role === "admin");
 
   const loadCourse = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
       const currentUser = getCurrentUser();
-      const item = await getTrainingCourse(slug);
       if (!currentUser) throw new Error("Please sign in to continue.");
+      const item = await getTrainingCourse(slug);
       setCourse(item);
     } catch (requestError) {
       setError(requestError.message || "Could not load this training.");
@@ -198,6 +335,8 @@ function CourseView({ slug }) {
     return () => window.removeEventListener("zd:content-change", loadCourse);
   }, [loadCourse]);
 
+  // Heartbeat: track time for the course and, when a resource is active, that resource so the
+  // admin-set per-resource required time is satisfied before the next resource unlocks.
   useEffect(() => {
     if (!course?.slug) return undefined;
     let checkpoint = Date.now();
@@ -215,7 +354,8 @@ function CourseView({ slug }) {
       if (seconds < 1) return;
       busy = true;
       try {
-        const saved = await recordTime(course.slug, seconds);
+        const activeResource = courseRef.current?.activeResourceId ?? null;
+        const saved = await recordTime(course.slug, seconds, null, activeResource);
         if (active) {
           setCourse((current) => current ? {
             ...current,
@@ -246,6 +386,34 @@ function CourseView({ slug }) {
     };
   }, [course?.slug]);
 
+  const setActiveResource = (resourceId) => {
+    setCourse((current) => current ? { ...current, activeResourceId: resourceId } : current);
+  };
+
+  // Track the most-visible resource so the heartbeat credits per-resource time (needed for
+  // the admin-set required time that unlocks the next resource in sequence).
+  useEffect(() => {
+    if (!course?.slug) return undefined;
+    const nodes = Array.from(document.querySelectorAll("[data-resource-id]"));
+    if (!nodes.length) return undefined;
+    const visible = new Map();
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const id = Number(entry.target.getAttribute("data-resource-id"));
+        if (entry.isIntersecting) visible.set(id, entry.intersectionRatio);
+        else visible.delete(id);
+      }
+      let bestId = null;
+      let bestRatio = 0;
+      visible.forEach((ratio, id) => { if (ratio > bestRatio) { bestRatio = ratio; bestId = id; } });
+      if (bestId !== null && bestId !== courseRef.current?.activeResourceId) {
+        setActiveResource(bestId);
+      }
+    }, { threshold: [0.25, 0.5, 0.75] });
+    nodes.forEach((node) => observer.observe(node));
+    return () => observer.disconnect();
+  }, [course?.slug, sections, course?.resources]);
+
   const onTestCompleted = (result) => {
     setCourse((current) => current ? {
       ...current,
@@ -256,12 +424,19 @@ function CourseView({ slug }) {
     window.dispatchEvent(new CustomEvent("zd:progress-change", { detail: result }));
   };
 
-  if (loading) return <div className="mx-auto min-h-[55vh] max-w-5xl px-4 py-20 text-center text-sm font-semibold text-slate-500">Loading training…</div>;
+  if (loading) return <div className="mx-auto min-h-[55vh] max-w-5xl px-4 py-20 text-center text-sm font-semibold text-slate-500">Loading training...</div>;
   if (!course) return <section className="mx-auto max-w-4xl px-4 py-12"><div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800" role="alert">{error || "Training not found."}</div><Link href="/training" className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white/80 px-4 py-2.5 text-sm font-semibold text-slate-700"><ArrowLeft size={15} /> Back to training</Link></section>;
 
   const targetMinutes = Math.max(1, Number(course.estimatedMinutes || 1));
   const progressPercent = Math.min(100, Math.round((Number(course.progressSeconds || 0) / (targetMinutes * 60)) * 100));
   const sections = course.sections || course.subsections || [];
+  const moduleResources = course.resources || [];
+
+  const allResources = [
+    ...moduleResources.map((r) => ({ ...r, _section: null })),
+    ...sections.flatMap((s) => (s.resources || []).map((r) => ({ ...r, _section: s }))),
+  ];
+  const allCompleted = allResources.filter((r) => r.isCompleted).length;
 
   return (
     <section className="mx-auto max-w-6xl px-4 py-9 sm:px-6 lg:px-8 lg:py-12">
@@ -274,11 +449,40 @@ function CourseView({ slug }) {
         </div>
       </header>
 
+      {isAdmin && (
+        <div className="mt-4 flex items-center gap-2 rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm font-semibold text-indigo-800"><ShieldCheck size={16} /> Admin view: all modules, resources, and tests are unlocked — no time or sequence restrictions apply.</div>
+      )}
+
       {error && <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm font-medium text-amber-800" role="status">{error}</div>}
-      {sections.length > 0 && <section className="mt-8 space-y-4" aria-label="Training sections">{sections.map((section) => <article key={section.id || section.slug} className="space-y-4"><SectionContent section={section} />{section.resources?.length > 0 && <ResourceSequence resources={section.resources} label={section.title} />}</article>)}</section>}
+
+      {/* User-facing progress graph: per-resource completion across the module */}
+      {!isAdmin && allResources.length > 0 && (
+        <section className="mt-6 rounded-2xl border border-white/80 bg-white/80 p-5 shadow-lg shadow-blue-950/5 backdrop-blur">
+          <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Resource completion</p>
+          <p className="mt-1 text-sm text-slate-500">{allCompleted} of {allResources.length} resources completed in sequence.</p>
+          <div className="mt-4 flex h-3 overflow-hidden rounded-full bg-slate-100">
+            {allResources.map((resource) => {
+              const width = 100 / allResources.length;
+              return <div key={resource.id} title={resource.title} className={`h-full ${resource.isCompleted ? "bg-emerald-500" : resource.isUnlocked ? "bg-gradient-to-r from-blue-700 to-cyan-500" : "bg-slate-300"}`} style={{ width: `${width}%` }} />;
+            })}
+          </div>
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500"><span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> Completed</span><span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-blue-600" /> Unlocked</span><span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-slate-300" /> Locked</span></div>
+        </section>
+      )}
+
+      {sections.length > 0 && <section className="mt-8 space-y-4" aria-label="Training sections">{sections.map((section) => <article key={section.id || section.slug} className="space-y-4"><SectionContent section={section} />{section.resources?.length > 0 && <ResourceSequence resources={section.resources} course={course} />}</article>)}</section>}
       {!sections.length && course.overview && <section className="mt-8"><SectionContent section={{ title: "Module overview", content: course.overview, sectionType: "paragraph" }} /></section>}
-      {course.resources?.length > 0 && <section className="mt-8"><div className="mb-4"><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Ordered learning materials</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">{course.title} resources</h2></div><ResourceSequence resources={course.resources} label={course.title} /></section>}
+      {moduleResources.length > 0 && <section className="mt-8"><div className="mb-4"><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Ordered learning materials</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">{course.title} resources</h2></div><ResourceSequence resources={moduleResources} course={course} /></section>}
+
       <TrainingTest key={`${course.slug}-${course.test?.id || "none"}`} course={course} onCompleted={onTestCompleted} />
+
+      {course.finalTest && (
+        <section className="mt-9 rounded-2xl border border-white/80 bg-white/85 p-5 shadow-xl shadow-blue-950/5 backdrop-blur sm:p-7">
+          <p className="text-xs font-bold uppercase tracking-[0.16em] text-cyan-700">Capstone · after all modules</p>
+          <TestRunner test={course.finalTest} courseSlug={course.slug} />
+        </section>
+      )}
+
       {course.isCompleted && <div className="mt-8 flex flex-col gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-sm font-semibold text-emerald-800 sm:flex-row sm:items-center"><CheckCircle2 size={19} /> Training complete: both the required time and assessment are passed.{" "}<Link href="/training" className="inline-flex min-h-11 items-center rounded-xl bg-white px-4 py-2.5 font-bold text-emerald-800 sm:ml-auto">Continue to your learning path</Link></div>}
       <div className="mt-8 flex flex-col justify-between gap-4 rounded-2xl bg-gradient-to-r from-blue-800 to-cyan-600 p-5 text-white sm:flex-row sm:items-center sm:p-6"><div><p className="text-lg font-extrabold">Ready for the next step?</p><p className="mt-1 text-sm text-blue-50">Your course time is saved to your account automatically.</p></div><div className="flex flex-wrap gap-2"><Link href="/training" className="min-h-11 rounded-xl border border-white/25 bg-white/10 px-4 py-3 text-sm font-bold text-white transition hover:bg-white/20">Training overview</Link><Link href="/apply" className="min-h-11 rounded-xl bg-white px-4 py-3 text-sm font-bold text-blue-800 transition hover:bg-blue-50">Apply for a role</Link></div></div>
     </section>

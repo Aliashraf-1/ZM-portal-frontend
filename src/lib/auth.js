@@ -58,3 +58,8 @@ export async function getAllUsers() {
   const response = await apiRequest("admin/users");
   return response.users || [];
 }
+
+export async function getUserDetail(userId) {
+  const response = await apiRequest(`admin/users/${encodeURIComponent(userId)}`);
+  return response;
+}

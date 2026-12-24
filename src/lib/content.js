@@ -15,8 +15,20 @@ export async function getTrainingTest(slug) {
   return response.test;
 }
 
+export async function getTrainingTestById(testId) {
+  const response = await apiRequest(`training/tests/${encodeURIComponent(testId)}`);
+  return response.test;
+}
+
 export async function submitTrainingTest(slug, answers) {
   return apiRequest(`training/courses/${encodeURIComponent(slug)}/test/submit`, {
+    method: "POST",
+    body: { answers },
+  });
+}
+
+export async function submitTrainingTestById(testId, answers) {
+  return apiRequest(`training/tests/${encodeURIComponent(testId)}/submit`, {
     method: "POST",
     body: { answers },
   });
@@ -240,7 +252,7 @@ export async function reorderTrainingResources(moduleId, ids, sectionId = null) 
 
 export async function getAdminTrainingTest(moduleId) {
   const response = await apiRequest(`admin/training-modules/${moduleId}/test`);
-  return response.test;
+  return { tests: response.tests || [], test: response.test || null };
 }
 
 export async function createAdminTrainingTest(moduleId, data) {
@@ -253,8 +265,17 @@ export async function updateAdminTrainingTest(moduleId, data) {
   return response.test;
 }
 
+export async function updateAdminTrainingTestById(testId, data) {
+  const response = await apiRequest(`admin/training-tests/${encodeURIComponent(testId)}`, { method: "PUT", body: data });
+  return response.test;
+}
+
 export async function deleteAdminTrainingTest(moduleId) {
   return apiRequest(`admin/training-modules/${moduleId}/test`, { method: "DELETE" });
+}
+
+export async function deleteAdminTrainingTestById(testId) {
+  return apiRequest(`admin/training-tests/${encodeURIComponent(testId)}`, { method: "DELETE" });
 }
 
 export async function createTrainingQuestion(moduleId, data) {
