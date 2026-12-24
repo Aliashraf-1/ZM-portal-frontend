@@ -412,7 +412,7 @@ function CourseView({ slug }) {
     }, { threshold: [0.25, 0.5, 0.75] });
     nodes.forEach((node) => observer.observe(node));
     return () => observer.disconnect();
-  }, [course?.slug, sections, course?.resources]);
+  }, [course?.slug, course?.sections, course?.subsections, course?.resources]);
 
   const onTestCompleted = (result) => {
     setCourse((current) => current ? {
