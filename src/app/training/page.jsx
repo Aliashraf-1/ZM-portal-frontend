@@ -42,7 +42,7 @@ function TrainingCard({ course, index, previousTitle }) {
       <p className="mt-2 min-h-[3.5rem] text-sm leading-6 text-slate-600">{course.shortDesc || course.shortDescription || course.heroDescription || course.overview}</p>
       <div className="mt-5 flex items-center justify-between gap-3 text-xs font-semibold text-slate-500"><span className="inline-flex items-center gap-1.5"><Clock3 size={14} /> {estimate} min</span>{unlocked && <span className="inline-flex items-center gap-1 text-blue-700">{completed ? "Review" : "Open training"}<ArrowRight size={14} className="transition-transform group-hover:translate-x-1" /></span>}</div>
       <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full transition-all ${completed ? "bg-emerald-500" : "bg-gradient-to-r from-blue-600 to-cyan-500"}`} style={{ width: `${percent}%` }} /></div>
-      {!unlocked && <p className="mt-4 rounded-xl bg-slate-200/70 px-3 py-2 text-xs font-medium leading-5 text-slate-600">Complete <strong>{previousTitle || "the previous training"}</strong> and pass its test to unlock this training.</p>}
+      {!unlocked && <p className="mt-4 rounded-xl bg-slate-200/70 px-3 py-2 text-xs font-medium leading-5 text-slate-600">Finish the required time in <strong>{previousTitle || "the previous training"}</strong> to unlock this training.</p>}
     </article>
   );
   return unlocked ? <Link href={`/training/${course.slug}`} className="block h-full rounded-2xl focus:outline-none focus-visible:ring-4 focus-visible:ring-cyan-300">{card}</Link> : <div className="h-full" aria-disabled="true">{card}</div>;
