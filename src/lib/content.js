@@ -15,10 +15,14 @@ export async function getTrainingTest(slug) {
   return response.test;
 }
 
-export async function submitTrainingTest(slug, answers) {
+export async function startTrainingTest(slug) {
+  return apiRequest(`training/courses/${encodeURIComponent(slug)}/test/start`, { method: "POST", body: {} });
+}
+
+export async function submitTrainingTest(slug, attemptId, answers) {
   return apiRequest(`training/courses/${encodeURIComponent(slug)}/test/submit`, {
     method: "POST",
-    body: { answers },
+    body: { ...(attemptId ? { attempt_id: attemptId } : {}), answers },
   });
 }
 
@@ -257,6 +261,32 @@ export async function deleteAdminTrainingTest(moduleId) {
   return apiRequest(`admin/training-modules/${moduleId}/test`, { method: "DELETE" });
 }
 
+export async function publishAdminTrainingTest(moduleId) {
+  const response = await apiRequest(`admin/training-modules/${moduleId}/test/publish`, { method: "POST", body: {} });
+  return response.test;
+}
+
+export async function unpublishAdminTrainingTest(moduleId) {
+  const response = await apiRequest(`admin/training-modules/${moduleId}/test/unpublish`, { method: "POST", body: {} });
+  return response.test;
+}
+
+export async function generateTrainingTestQuestions(moduleId, resourceIds, questionCount = 5) {
+  return apiRequest(`admin/training-modules/${moduleId}/test/generate`, {
+    method: "POST",
+    body: { resource_ids: resourceIds, question_count: questionCount },
+  });
+}
+
+export async function getAdminTrainingTestAttempts(moduleId) {
+  const response = await apiRequest(`admin/training-modules/${moduleId}/test/attempts`);
+  return response.attempts || [];
+}
+
+export async function getAdminTrainingAnalytics() {
+  return apiRequest("admin/training-analytics");
+}
+
 export async function createTrainingQuestion(moduleId, data) {
   const response = await apiRequest(`admin/training-modules/${moduleId}/test/questions`, { method: "POST", body: data });
   return response.question;
@@ -313,9 +343,26 @@ export async function getAdminQuiz(slug) {
   return response.quiz;
 }
 
-export async function generateAdminQuiz(slug) {
-  const response = await apiRequest(`admin/courses/${encodeURIComponent(slug)}/quiz/generate`, { method: "POST", body: {} });
+export async function generateAdminQuiz(slug, resourceIds, questionCount = 5) {
+  const response = await apiRequest(`admin/courses/${encodeURIComponent(slug)}/quiz/generate`, {
+    method: "POST",
+    body: { resource_ids: resourceIds, question_count: questionCount },
+  });
   return response.quiz;
+}
+
+export async function publishAdminQuiz(slug) {
+  const response = await apiRequest(`admin/courses/${encodeURIComponent(slug)}/quiz/publish`, { method: "POST", body: {} });
+  return response.quiz;
+}
+
+export async function unpublishAdminQuiz(slug) {
+  const response = await apiRequest(`admin/courses/${encodeURIComponent(slug)}/quiz/unpublish`, { method: "POST", body: {} });
+  return response.quiz;
+}
+
+export async function deleteAdminQuizQuestion(slug, questionId) {
+  return apiRequest(`admin/courses/${encodeURIComponent(slug)}/quiz/questions/${questionId}`, { method: "DELETE" });
 }
 
 export async function saveAdminQuiz(slug, quiz) {
