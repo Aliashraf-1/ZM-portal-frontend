@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, CheckCircle2, Clock3, FileText, Image as ImageIcon, LoaderCircle, Play, Plus, Save, Trash2, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowUp, CheckCircle2, Clock3, FileText, Image as ImageIcon, LoaderCircle, Play, Plus, Save, Sparkles, Trash2, Upload, X } from "lucide-react";
 import {
   createAdminTrainingTest, createTrainingQuestion, createTrainingResource, createTrainingSection,
   deleteAdminTrainingTest, deleteAdminTrainingTestById, deleteTrainingQuestion, deleteTrainingResource, deleteTrainingSection,
-  getAdminModule, getAdminTrainingTest, getTrainingResources, reorderTrainingQuestions,
+  generateAdminTrainingTest, getAdminModule, getAdminTrainingTest, getTrainingResources, reorderTrainingQuestions,
   reorderTrainingResources, reorderTrainingSections, updateAdminTrainingTest, updateAdminTrainingTestById, updateTrainingModule,
   updateTrainingQuestion, updateTrainingResource, updateTrainingSection, uploadTrainingResource,
 } from "@/lib/content";
@@ -282,6 +282,26 @@ export default function TrainingEditor({ identifier }) {
     finally { setTestBusy(false); }
   }
 
+  async function generateTest(event) {
+    event.preventDefault();
+    setTestBusy(true); showMessage("");
+    try {
+      const payload = {
+        title: newTest.title || `${module.title} test`,
+        placement_type: newTest.placement_type,
+        count: 5,
+        question_type: "multiple_choice",
+        pass_percentage: Number(newTest.pass_percentage) || 70,
+      };
+      if (newTest.placement_type === "resource") payload.resource_id = newTest.resource_id ? Number(newTest.resource_id) : null;
+      const created = await generateAdminTrainingTest(module.id, payload);
+      setTests((current) => [...current, created]);
+      setNewTest({ title: `${module.title} test`, description: "", pass_percentage: 70, placement_type: "module", resource_id: "" });
+      showMessage("Test generated from this module's content. Review the questions below.");
+    } catch (requestError) { showMessage(requestError.message || "Could not generate the test.", true); }
+    finally { setTestBusy(false); }
+  }
+
   async function removeTest(testToRemove) {
     if (!window.confirm(`Delete “${testToRemove.title}” and every question in it?`)) return;
     setTestBusy(true); showMessage("");
@@ -321,7 +341,7 @@ export default function TrainingEditor({ identifier }) {
         <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Placement</span><select value={newTest.placement_type} onChange={(event) => setNewTest((current) => ({ ...current, placement_type: event.currentTarget.value, resource_id: "" }))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="module">After this module</option><option value="final">After all modules</option><option value="resource">After a specific video / PDF</option></select></label>
         <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Pass percentage</span><input type="number" required min="1" max="100" value={newTest.pass_percentage} onChange={(event) => updateFromEvent(event, setNewTest, "pass_percentage", (value) => Number(value) || 70)} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" /></label>
         {newTest.placement_type === "resource" && <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Choose the video or PDF this test appears after</span><select value={newTest.resource_id} onChange={(event) => setNewTest((current) => ({ ...current, resource_id: event.currentTarget.value }))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="">Select a resource...</option>{resources.filter((r) => r.type !== "image").map((r) => <option key={r.id} value={r.id}>{r.title} ({r.type})</option>)}</select></label>}
-        <button type="submit" disabled={testBusy} className="mt-auto inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50"><Plus size={16} /> Create test</button>
+        <div className="mt-auto flex flex-wrap gap-2"><button type="submit" disabled={testBusy} className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50"><Plus size={16} /> Create test</button><button type="button" onClick={generateTest} disabled={testBusy} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-5 py-2.5 text-sm font-bold text-violet-700 disabled:opacity-50" title="Auto-generate questions from this module's content (needs an AI API key on the backend)"><Sparkles size={16} /> Generate with AI</button></div>
       </form>
       {tests.length === 0 && <div className="mt-4 rounded-2xl border border-dashed border-slate-300 bg-white/60 px-5 py-8 text-center text-sm text-slate-500">No tests yet. Create one above.</div>}
       {tests.map((test) => <div key={test.id} className="mt-6 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5">

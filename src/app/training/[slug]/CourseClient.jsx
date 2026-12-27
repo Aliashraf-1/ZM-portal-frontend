@@ -9,6 +9,7 @@ import AuthGuard from "@/components/AuthGuard";
 import { getCurrentUser } from "@/lib/auth";
 import { getTrainingCourse, submitTrainingTest, submitTrainingTestById } from "@/lib/content";
 import { recordTime } from "@/lib/progress";
+import { translateToUrdu } from "@/lib/translator";
 import { CourseIcon } from "@/lib/icons";
 
 function formatMinutes(seconds) {
@@ -28,6 +29,42 @@ function safeUrl(value) {
   } catch {
     return "";
   }
+}
+
+// ---- In-module English -> Urdu translator (#5) ----
+// Translates ONLY the content it wraps (a single section, PDF title, or test question) —
+// never the whole module. Shows an English/Urdu toggle with a short status while working.
+function TranslatableText({ text, className = "", children }) {
+  const [translated, setTranslated] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const doTranslate = async () => {
+    setBusy(true);
+    try {
+      const urdu = await translateToUrdu(text ?? children ?? "");
+      setTranslated(urdu);
+    } catch {
+      setTranslated("Translation is unavailable right now.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const render = translated ?? (children ?? text);
+
+  return (
+    <span className={className}>
+      <span className="whitespace-pre-line">{render}</span>
+      <button
+        type="button"
+        onClick={doTranslate}
+        disabled={busy}
+        className="ml-2 inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700 transition hover:bg-blue-100 disabled:opacity-50"
+      >
+        {busy ? "Translating…" : translated ? "EN" : "اردو"}
+      </button>
+    </span>
+  );
 }
 
 // ---- Single-video-at-a-time controller (#3) ----
@@ -154,7 +191,7 @@ function PdfResource({ resource, course }) {
   return (
     <article className="overflow-hidden rounded-2xl border border-white/80 bg-white/80 shadow-lg shadow-blue-950/5 backdrop-blur">
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
-        <div className="flex min-w-0 items-center gap-3"><span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-700"><FileText size={21} /></span><div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-blue-700">PDF resource</p><h3 className="mt-1 truncate font-bold text-slate-900">{resource.title}</h3>
+        <div className="flex min-w-0 items-center gap-3"><span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-700"><FileText size={21} /></span><div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-blue-700">PDF resource</p><h3 className="mt-1 truncate font-bold text-slate-900"><TranslatableText text={resource.title} /></h3>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
             {requiredMinutes > 0 && <span className="inline-flex items-center gap-1"><Clock3 size={12} /> {formatMinutes(requiredMinutes * 60)} required</span>}
             {progressSeconds > 0 && <span className="text-blue-700">{formatMinutes(progressSeconds)} spent</span>}
@@ -208,17 +245,17 @@ function ResourceTests({ tests, courseSlug }) {
 function SectionContent({ section }) {
   const type = section.sectionType || "paragraph";
   const text = String(section.content || "");
-  if (type === "hero") return <div className="rounded-2xl bg-gradient-to-br from-blue-700 via-blue-600 to-cyan-500 p-6 text-white shadow-lg sm:p-8"><p className="text-xs font-bold uppercase tracking-[0.18em] text-blue-100">Featured lesson</p><h2 className="mt-2 bg-gradient-to-r from-white via-cyan-100 to-blue-100 bg-clip-text text-3xl font-black tracking-tight text-transparent sm:text-4xl">{section.title}</h2>{text && <p className="mt-4 whitespace-pre-line text-sm leading-7 text-blue-50 sm:text-base">{text}</p>}</div>;
-  if (type === "heading") return <div className="border-l-4 border-cyan-400 pl-4"><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">{section.title}</h2>{text && <p className="mt-2 whitespace-pre-line text-sm leading-7 text-slate-600">{text}</p>}</div>;
+  if (type === "hero") return <div className="rounded-2xl bg-gradient-to-br from-blue-700 via-blue-600 to-cyan-500 p-6 text-white shadow-lg sm:p-8"><p className="text-xs font-bold uppercase tracking-[0.18em] text-blue-100">Featured lesson</p><h2 className="mt-2 bg-gradient-to-r from-white via-cyan-100 to-blue-100 bg-clip-text text-3xl font-black tracking-tight text-transparent sm:text-4xl">{section.title}</h2>{text && <p className="mt-4 text-sm leading-7 text-blue-50 sm:text-base"><TranslatableText text={text} /></p>}</div>;
+  if (type === "heading") return <div className="border-l-4 border-cyan-400 pl-4"><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">{section.title}</h2>{text && <p className="mt-2 text-sm leading-7 text-slate-600"><TranslatableText text={text} /></p>}</div>;
   if (type === "callout") {
     const amber = section.calloutTone === "amber";
-    return <aside className={`rounded-2xl border p-5 sm:p-6 ${amber ? "border-amber-200 bg-amber-50 text-amber-950" : "border-blue-200 bg-blue-50 text-blue-950"}`}><h2 className="text-lg font-extrabold">{section.title}</h2><p className="mt-2 whitespace-pre-line text-sm leading-7">{text}</p></aside>;
+    return <aside className={`rounded-2xl border p-5 sm:p-6 ${amber ? "border-amber-200 bg-amber-50 text-amber-950" : "border-blue-200 bg-blue-50 text-blue-950"}`}><h2 className="text-lg font-extrabold">{section.title}</h2><p className="mt-2 text-sm leading-7"><TranslatableText text={text} /></p></aside>;
   }
   if (type === "list") {
     const items = text.split(/\r?\n/).map((item) => item.trim().replace(/^(?:[-*•]|\d+\.)\s*/, "")).filter(Boolean);
-    return <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-md shadow-blue-950/5 backdrop-blur sm:p-6"><h2 className="text-xl font-black text-slate-950">{section.title}</h2><ul className="mt-4 space-y-3">{items.map((item, index) => <li key={`${index}-${item}`} className="flex gap-3 text-sm leading-6 text-slate-700"><span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-gradient-to-r from-blue-600 to-cyan-500" /><span>{item}</span></li>)}</ul></div>;
+    return <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-md shadow-blue-950/5 backdrop-blur sm:p-6"><h2 className="text-xl font-black text-slate-950">{section.title}</h2><ul className="mt-4 space-y-3">{items.map((item, index) => <li key={`${index}-${item}`} className="flex gap-3 text-sm leading-6 text-slate-700"><span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-gradient-to-r from-blue-600 to-cyan-500" /><TranslatableText text={item} /></li>)}</ul></div>;
   }
-  return <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-md shadow-blue-950/5 backdrop-blur sm:p-6"><h2 className="text-xl font-black text-slate-950">{section.title}</h2><p className="mt-3 whitespace-pre-line text-sm leading-7 text-slate-600">{text}</p></div>;
+  return <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-md shadow-blue-950/5 backdrop-blur sm:p-6"><h2 className="text-xl font-black text-slate-950">{section.title}</h2><p className="mt-3 text-sm leading-7 text-slate-600"><TranslatableText text={text} /></p></div>;
 }
 
 function TestRunner({ test, courseSlug, compact = false }) {
@@ -258,7 +295,7 @@ function TestRunner({ test, courseSlug, compact = false }) {
       {!result && <form onSubmit={submit} className="mt-4 space-y-3">{test.questions?.map((question, index) => <fieldset key={question.id} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
         <legend className="sr-only">Question {index + 1}</legend>
         <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Question {index + 1} · {question.points} {question.points === 1 ? "point" : "points"}</p>
-        <h3 className="mt-2 text-base font-extrabold leading-6 text-slate-900">{question.question}</h3>
+        <h3 className="mt-2 text-base font-extrabold leading-6 text-slate-900"><TranslatableText text={question.question} /></h3>
         {question.questionType === "multiple_choice" && <div className="mt-3 grid gap-2">{(question.options || []).map((option) => <label key={option} className="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm text-slate-700 hover:border-blue-200"><input type="radio" name={`q-${question.id}-${test.id}`} value={option} checked={answers[question.id] === option} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="h-4 w-4 accent-blue-700" />{option}</label>)}</div>}
         {question.questionType === "true_false" && <div className="mt-3 grid grid-cols-2 gap-3">{["True", "False"].map((option) => <button key={option} type="button" aria-pressed={answers[question.id] === option} onClick={() => setAnswers((current) => ({ ...current, [question.id]: option }))} className={`min-h-12 rounded-xl border px-4 py-3 text-sm font-bold transition ${answers[question.id] === option ? "border-blue-600 bg-blue-50 text-blue-800" : "border-slate-200 bg-white text-slate-600 hover:border-blue-200"}`}>{option}</button>)}</div>}
         {question.questionType === "short_answer" && <label className="mt-3 block"><span className="sr-only">Answer</span><input type="text" value={answers[question.id] || ""} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm" placeholder="Type your answer" autoComplete="off" /></label>}
@@ -301,7 +338,7 @@ function TrainingTest({ course, onCompleted }) {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Knowledge check</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">{test.title}</h2>{test.description && <p className="mt-2 max-w-3xl whitespace-pre-line text-sm leading-6 text-slate-600">{test.description}</p>}</div><span className="shrink-0 rounded-full bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700">Pass mark {test.passPercentage}%</span></div>
       {course.testPassed && !result && <p className="mt-4 inline-flex items-center gap-2 rounded-xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700"><CheckCircle2 size={17} /> You have passed this test.</p>}
       {error && <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">{error}</div>}
-      {result ? <div className={`mt-5 rounded-2xl border p-5 ${result.passed ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`} role="status"><div className="flex flex-wrap items-center gap-3"><span className={`text-lg font-black ${result.passed ? "text-emerald-800" : "text-amber-900"}`}>{result.passed ? "Passed" : "Not quite — try again"}</span><span className="rounded-full bg-white/80 px-3 py-1.5 text-sm font-extrabold text-slate-800">Score {result.score}%</span><span className="text-xs font-semibold text-slate-600">Required {result.passPercentage}%</span></div><ul className="mt-4 space-y-3">{result.questions.map((item) => <li key={item.id} className="rounded-xl bg-white/75 p-3 text-sm"><p className="font-bold text-slate-800">{item.question}</p><p className={`mt-1 ${item.isCorrect ? "text-emerald-700" : "text-rose-700"}`}>{item.isCorrect ? "Correct" : `Your answer: ${item.answer}`}</p>{!item.isCorrect && <p className="mt-1 text-sm font-semibold text-slate-700">Correct answer: {item.correctAnswer}</p>}</li>)}</ul>{result.passed ? <p className="mt-4 text-sm font-semibold text-emerald-800">{result.timeCompleted ? "Your module is complete." : "The test is passed. Finish the time requirement to unlock the next training."}</p> : <button type="button" onClick={reset} className="mt-4 min-h-11 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white">Retry test</button>}</div> : <form onSubmit={submit} className="mt-5 space-y-4">{test.questions?.map((question, index) => <fieldset key={question.id} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5"><legend className="sr-only">Question {index + 1}</legend><p className="text-xs font-bold uppercase tracking-wide text-slate-400">Question {index + 1} · {question.points} {question.points === 1 ? "point" : "points"}</p><h3 className="mt-2 text-base font-extrabold leading-6 text-slate-900">{question.question}</h3>{question.questionType === "multiple_choice" && <div className="mt-3 grid gap-2">{(question.options || []).map((option) => <label key={option} className="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm text-slate-700 hover:border-blue-200"><input type="radio" name={`q-${question.id}`} value={option} checked={answers[question.id] === option} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="h-4 w-4 accent-blue-700" />{option}</label>)}</div>}{question.questionType === "true_false" && <div className="mt-3 grid grid-cols-2 gap-3">{["True", "False"].map((option) => <button key={option} type="button" aria-pressed={answers[question.id] === option} onClick={() => setAnswers((current) => ({ ...current, [question.id]: option }))} className={`min-h-12 rounded-xl border px-4 py-3 text-sm font-bold transition ${answers[question.id] === option ? "border-blue-600 bg-blue-50 text-blue-800" : "border-slate-200 bg-white text-slate-600 hover:border-blue-200"}`}>{option}</button>)}</div>}{question.questionType === "short_answer" && <label className="mt-3 block"><span className="sr-only">Answer</span><input type="text" value={answers[question.id] || ""} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm" placeholder="Type your answer" autoComplete="off" /></label>}</fieldset>)}<button type="submit" disabled={busy || test.questions?.length === 0} className="min-h-12 w-full rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-900/10 disabled:opacity-60 sm:w-auto">{busy ? "Checking answers..." : "Submit test"}</button></form>}
+      {result ? <div className={`mt-5 rounded-2xl border p-5 ${result.passed ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`} role="status"><div className="flex flex-wrap items-center gap-3"><span className={`text-lg font-black ${result.passed ? "text-emerald-800" : "text-amber-900"}`}>{result.passed ? "Passed" : "Not quite — try again"}</span><span className="rounded-full bg-white/80 px-3 py-1.5 text-sm font-extrabold text-slate-800">Score {result.score}%</span><span className="text-xs font-semibold text-slate-600">Required {result.passPercentage}%</span></div><ul className="mt-4 space-y-3">{result.questions.map((item) => <li key={item.id} className="rounded-xl bg-white/75 p-3 text-sm"><p className="font-bold text-slate-800">{item.question}</p><p className={`mt-1 ${item.isCorrect ? "text-emerald-700" : "text-rose-700"}`}>{item.isCorrect ? "Correct" : `Your answer: ${item.answer}`}</p>{!item.isCorrect && <p className="mt-1 text-sm font-semibold text-slate-700">Correct answer: {item.correctAnswer}</p>}</li>)}</ul>{result.passed ? <p className="mt-4 text-sm font-semibold text-emerald-800">{result.timeCompleted ? "Your module is complete." : "The test is passed. Finish the time requirement to unlock the next training."}</p> : <button type="button" onClick={reset} className="mt-4 min-h-11 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white">Retry test</button>}</div> : <form onSubmit={submit} className="mt-5 space-y-4">{test.questions?.map((question, index) => <fieldset key={question.id} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5"><legend className="sr-only">Question {index + 1}</legend><p className="text-xs font-bold uppercase tracking-wide text-slate-400">Question {index + 1} · {question.points} {question.points === 1 ? "point" : "points"}</p><h3 className="mt-2 text-base font-extrabold leading-6 text-slate-900"><TranslatableText text={question.question} /></h3>{question.questionType === "multiple_choice" && <div className="mt-3 grid gap-2">{(question.options || []).map((option) => <label key={option} className="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm text-slate-700 hover:border-blue-200"><input type="radio" name={`q-${question.id}`} value={option} checked={answers[question.id] === option} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="h-4 w-4 accent-blue-700" />{option}</label>)}</div>}{question.questionType === "true_false" && <div className="mt-3 grid grid-cols-2 gap-3">{["True", "False"].map((option) => <button key={option} type="button" aria-pressed={answers[question.id] === option} onClick={() => setAnswers((current) => ({ ...current, [question.id]: option }))} className={`min-h-12 rounded-xl border px-4 py-3 text-sm font-bold transition ${answers[question.id] === option ? "border-blue-600 bg-blue-50 text-blue-800" : "border-slate-200 bg-white text-slate-600 hover:border-blue-200"}`}>{option}</button>)}</div>}{question.questionType === "short_answer" && <label className="mt-3 block"><span className="sr-only">Answer</span><input type="text" value={answers[question.id] || ""} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm" placeholder="Type your answer" autoComplete="off" /></label>}</fieldset>)}<button type="submit" disabled={busy || test.questions?.length === 0} className="min-h-12 w-full rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-900/10 disabled:opacity-60 sm:w-auto">{busy ? "Checking answers..." : "Submit test"}</button></form>}
     </section>
   );
 }
@@ -313,6 +350,24 @@ function CourseView({ slug }) {
   const courseRef = useRef(null);
   courseRef.current = course;
   const isAdmin = Boolean(getCurrentUser()?.role === "admin");
+
+  // Guarantee that only ONE video plays at a time across the whole page. The video player
+  // component already requests a pause on the others, but we add a DOM-level guarantee so that
+  // whenever any <video> element starts playing, every other <video> is paused. This fixes the
+  // bug where a second video could play on top of the first.
+  useEffect(() => {
+    const onPlay = (event) => {
+      const target = event.target;
+      if (!target || target.tagName !== "VIDEO") return;
+      document.querySelectorAll("video").forEach((other) => {
+        if (other !== target) {
+          try { other.pause(); } catch { /* ignore */ }
+        }
+      });
+    };
+    document.addEventListener("play", onPlay, true);
+    return () => document.removeEventListener("play", onPlay, true);
+  }, []);
 
   const loadCourse = useCallback(async () => {
     setLoading(true);
@@ -355,7 +410,18 @@ function CourseView({ slug }) {
       busy = true;
       try {
         const activeResource = courseRef.current?.activeResourceId ?? null;
-        const saved = await recordTime(course.slug, seconds, null, activeResource);
+        // Credit time to the section the active resource belongs to (if any), so section
+        // progress and section-level required time are tracked correctly.
+        let subsectionSlug = null;
+        if (activeResource != null && courseRef.current?.sections) {
+          for (const section of courseRef.current.sections) {
+            if ((section.resources || []).some((resource) => resource.id === activeResource)) {
+              subsectionSlug = section.slug;
+              break;
+            }
+          }
+        }
+        const saved = await recordTime(course.slug, seconds, subsectionSlug, activeResource);
         if (active) {
           setCourse((current) => current ? {
             ...current,

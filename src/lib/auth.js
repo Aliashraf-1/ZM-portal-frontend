@@ -21,6 +21,26 @@ export async function refreshCurrentUser() {
   }
 }
 
+// Learner picks the role they are acting as (#4). Their module/section access is then filtered.
+export async function selectRole(roleId) {
+  try {
+    const response = await apiRequest("auth/select-role", {
+      method: "POST",
+      body: { role_id: roleId ?? null },
+    });
+    saveAuthSession({ ...getStoredSession(), user: response.user });
+    return { success: true, user: response.user };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+}
+
+// Whether the current user has a selected role that scopes their access.
+export function hasSelectedRole(user = getCurrentUser()) {
+  return Boolean(user && user.roles?.length && user.selectedRoleId);
+}
+
+
 export async function login(email, password) {
   try {
     const response = await apiRequest("auth/login", {

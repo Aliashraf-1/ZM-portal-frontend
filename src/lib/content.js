@@ -343,3 +343,47 @@ export async function saveAdminQuiz(slug, quiz) {
   const response = await apiRequest(`admin/courses/${encodeURIComponent(slug)}/quiz`, { method: "PUT", body: quiz });
   return response.quiz;
 }
+
+// ---- Roles (#3/#4) ----
+
+export async function getRoles() {
+  const response = await apiRequest("admin/roles");
+  return response.roles || [];
+}
+
+export async function createRole(data) {
+  const response = await apiRequest("admin/roles", { method: "POST", body: data });
+  return response.role;
+}
+
+export async function updateRole(id, data) {
+  const response = await apiRequest(`admin/roles/${encodeURIComponent(id)}`, { method: "PUT", body: data });
+  return response.role;
+}
+
+export async function deleteRole(id) {
+  return apiRequest(`admin/roles/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function syncRoleSections(id, sectionIds) {
+  const response = await apiRequest(`admin/roles/${encodeURIComponent(id)}/sections`, {
+    method: "POST",
+    body: { section_ids: sectionIds },
+  });
+  return response.role;
+}
+
+export async function syncUserRoles(userId, roleIds) {
+  const response = await apiRequest(`admin/users/${encodeURIComponent(userId)}/roles`, {
+    method: "POST",
+    body: { role_ids: roleIds },
+  });
+  return response.user;
+}
+
+// ---- AI test generation (#2) ----
+
+export async function generateAdminTrainingTest(moduleId, data) {
+  const response = await apiRequest(`admin/training-modules/${moduleId}/test/generate`, { method: "POST", body: data });
+  return response.test;
+}

@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { ArrowRight, Clock3, LockKeyhole, Sparkles } from "lucide-react";
 import AuthGuard from "@/components/AuthGuard";
-import { getCurrentUser } from "@/lib/auth";
+import RolePicker from "@/components/RolePicker";
+import { getCurrentUser, refreshCurrentUser } from "@/lib/auth";
 import { getTrainingCourses } from "@/lib/content";
 import { CourseIcon } from "@/lib/icons";
 import { trainingFields } from "@/lib/trainingData";
@@ -82,6 +83,15 @@ function TrainingDashboard() {
     };
   }, [loadCourses]);
 
+  function handleRoleSelected() {
+    refreshCurrentUser()
+      .then((updated) => {
+        if (updated) setUser(updated);
+        loadCourses();
+      })
+      .catch(() => loadCourses());
+  }
+
   const completedCount = courses.filter((course) => course.isCompleted).length;
   const progressPercent = courses.length ? Math.round((completedCount / courses.length) * 100) : 0;
 
@@ -96,6 +106,7 @@ function TrainingDashboard() {
           <div className="rounded-2xl border border-white/15 bg-white/10 p-5 backdrop-blur-sm"><div className="flex items-end justify-between gap-3"><div><p className="text-3xl font-black">{completedCount}<span className="text-lg font-semibold text-blue-100"> / {courses.length}</span></p><p className="mt-1 text-xs font-semibold text-blue-100">Trainings completed</p></div><Sparkles size={26} /></div><div className="mt-4 h-2.5 overflow-hidden rounded-full bg-white/20"><div className="h-full rounded-full bg-white transition-all duration-700" style={{ width: `${progressPercent}%` }} /></div><p className="mt-2 text-right text-xs font-bold text-blue-50">{progressPercent}%</p></div>
         </div>
       </div>
+      {user && <div className="mt-5"><RolePicker user={user} onSelected={handleRoleSelected} /></div>}
       <div className="mt-7 flex flex-col justify-between gap-3 sm:flex-row sm:items-end"><div><p className="text-xs font-bold uppercase tracking-[0.18em] text-blue-700">{courses.length} modules · one sequence</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">Choose your next step</h2></div><p className="text-xs font-medium text-slate-500">Each training unlocks when the prior time target and test are complete.</p></div>
       {error && <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" role="status">{error} <button type="button" onClick={loadCourses} className="ml-2 font-bold underline">Retry</button></div>}
       <div className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">

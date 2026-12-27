@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Clock3, ShieldCheck, UserRound, CalendarDays, Layers3, ArrowLeft } from "lucide-react";
+import { Check, Clock3, LoaderCircle, ShieldCheck, UserRound, CalendarDays, Layers3, ArrowLeft } from "lucide-react";
 import { getAllUsers, getUserDetail } from "@/lib/auth";
+import { getRoles, syncUserRoles } from "@/lib/content";
 
 function formatDate(value) {
   if (!value) return "—";
@@ -29,6 +30,10 @@ export default function AdminUsersPage() {
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [allRoles, setAllRoles] = useState([]);
+  const [assignedRoles, setAssignedRoles] = useState(new Set());
+  const [rolesBusy, setRolesBusy] = useState(false);
+  const [rolesMessage, setRolesMessage] = useState("");
 
   const loadUsers = useCallback(async () => {
     setError("");
@@ -43,18 +48,40 @@ export default function AdminUsersPage() {
 
   useEffect(() => { loadUsers(); }, [loadUsers]);
 
+  useEffect(() => {
+    getRoles().then(setAllRoles).catch(() => setAllRoles([]));
+  }, []);
+
   const openDetail = async (user) => {
     setDetailLoading(true);
     setError("");
     try {
       const detail = await getUserDetail(user.id);
       setSelected(detail);
+      setAssignedRoles(new Set((detail.user?.roles || []).map((role) => role.id)));
+      setRolesMessage("");
     } catch (requestError) {
       setError(requestError.message);
     } finally {
       setDetailLoading(false);
     }
   };
+
+  async function saveRoles() {
+    if (!selected?.user) return;
+    setRolesBusy(true);
+    setRolesMessage("");
+    try {
+      const updated = await syncUserRoles(selected.user.id, Array.from(assignedRoles));
+      setAssignedRoles(new Set((updated.roles || []).map((role) => role.id)));
+      setSelected((current) => current ? { ...current, user: { ...current.user, roles: updated.roles, selectedRoleId: updated.selectedRoleId } } : current);
+      setRolesMessage("Role assignment saved.");
+    } catch (requestError) {
+      setRolesMessage(requestError.message || "Could not save role assignment.");
+    } finally {
+      setRolesBusy(false);
+    }
+  }
 
   if (selected) {
     const { user, summary, modules, visits } = selected;
@@ -65,6 +92,30 @@ export default function AdminUsersPage() {
           <div className="flex items-center gap-3"><span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-blue-700"><UserRound size={22} /></span><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">User overview</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">{user.name}</h2><p className="mt-1 break-all text-sm text-slate-500">{user.email}</p></div></div>
           <span className={`inline-flex items-center gap-1 rounded-full px-3 py-2 text-xs font-bold ${user.role === "admin" ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-600"}`}>{user.role === "admin" && <ShieldCheck size={13} />}{user.role}</span>
         </div>
+
+        {user.role !== "admin" && (
+          <div className="mb-6 rounded-2xl border border-indigo-100 bg-indigo-50/50 p-5">
+            <p className="text-xs font-bold uppercase tracking-[0.16em] text-indigo-700">Assigned roles</p>
+            <p className="mt-1 text-sm text-slate-600">Choose the roles this learner can pick from after login. Their visible modules and sections are filtered by the selected role.</p>
+            {rolesMessage && <p className={`mt-3 rounded-xl border px-3 py-2 text-xs ${rolesMessage.includes("Could not") ? "border-rose-200 bg-rose-50 text-rose-700" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`} role="status">{rolesMessage}</p>}
+            {allRoles.length === 0 ? (
+              <p className="mt-3 rounded-xl border border-dashed border-slate-200 bg-white/60 px-4 py-5 text-sm text-slate-500">No roles exist yet. Create roles in the <strong>Roles</strong> admin page first.</p>
+            ) : (
+              <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                {allRoles.map((role) => (
+                  <label key={role.id} className="flex min-h-12 items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-700">
+                    <input type="checkbox" checked={assignedRoles.has(role.id)} onChange={() => setAssignedRoles((current) => { const next = new Set(current); if (next.has(role.id)) next.delete(role.id); else next.add(role.id); return next; })} className="h-4 w-4 accent-indigo-700" />
+                    <span className="font-semibold text-slate-800">{role.name}</span>
+                    {user.selectedRoleId === role.id && <span className="ml-auto text-[11px] font-bold text-indigo-700">Active</span>}
+                  </label>
+                ))}
+              </div>
+            )}
+            {allRoles.length > 0 && (
+              <button type="button" onClick={saveRoles} disabled={rolesBusy} className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">{rolesBusy ? <LoaderCircle size={16} className="animate-spin" /> : <Check size={16} />} Save roles</button>
+            )}
+          </div>
+        )}
 
         <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-lg shadow-blue-950/5 backdrop-blur"><p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-blue-700"><Clock3 size={14} /> Total time</p><p className="mt-2 text-2xl font-black text-slate-900">{formatTime(summary.totalTrainingSeconds)}</p></div>
