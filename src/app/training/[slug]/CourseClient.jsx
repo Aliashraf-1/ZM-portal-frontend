@@ -135,12 +135,13 @@ function useVideoController(resourceId) {
   return { playerRef, register, requestPlay };
 }
 
-function VideoResource({ resource, course }) {
+function VideoResource({ resource, course, isAdmin = false }) {
   const { playerRef, register, requestPlay } = useVideoController(resource.id);
   const [volume, setVolume] = useState(1);
   const [error, setError] = useState("");
   const url = safeUrl(resource.url);
-  const locked = resource.isUnlocked === false;
+  // Admins never see locked logic — every resource is unlocked for them.
+  const locked = !isAdmin && resource.isUnlocked === false;
   const requiredMinutes = Number(resource.requiredMinutes || 0);
   const progressSeconds = Number(resource.progressSeconds || 0);
 
@@ -185,12 +186,14 @@ function VideoResource({ resource, course }) {
       )}
       <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0"><h3 className="truncate text-sm font-extrabold text-slate-900">{resource.title}</h3>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            {resource.durationMinutes && <span>{resource.durationMinutes} min</span>}
-            {requiredMinutes > 0 && <span className="inline-flex items-center gap-1"><Clock3 size={12} /> {formatMinutes(requiredMinutes * 60)} required</span>}
-            {progressSeconds > 0 && <span className="text-blue-700">{formatMinutes(progressSeconds)} spent</span>}
-            {resource.isCompleted && <span className="inline-flex items-center gap-1 text-emerald-700"><CheckCircle2 size={12} /> Done</span>}
-          </div>
+          {!isAdmin && (
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              {resource.durationMinutes && <span>{resource.durationMinutes} min</span>}
+              {requiredMinutes > 0 && <span className="inline-flex items-center gap-1"><Clock3 size={12} /> {formatMinutes(requiredMinutes * 60)} required</span>}
+              {progressSeconds > 0 && <span className="text-blue-700">{formatMinutes(progressSeconds)} spent</span>}
+              {resource.isCompleted && <span className="inline-flex items-center gap-1 text-emerald-700"><CheckCircle2 size={12} /> Done</span>}
+            </div>
+          )}
         </div>
         {!locked && <label className="flex min-h-11 w-full items-center gap-3 rounded-xl bg-slate-50 px-3 text-xs font-semibold text-slate-600 sm:w-52" aria-label="Video volume">
           <span>Volume</span><input type="range" min="0" max="1" step="0.05" value={volume} onChange={(event) => { const nextVolume = Number(event.currentTarget.value); setVolume(nextVolume); playerRef.current?.setVolume?.(nextVolume); }} className="h-6 min-w-0 flex-1 accent-blue-700" />
@@ -202,25 +205,27 @@ function VideoResource({ resource, course }) {
   );
 }
 
-function PdfResource({ resource, course }) {
+function PdfResource({ resource, course, isAdmin = false }) {
   const url = safeUrl(resource.url);
-  const locked = resource.isUnlocked === false;
+  // Admins never see locked logic — every resource is unlocked for them.
+  const locked = !isAdmin && resource.isUnlocked === false;
   const requiredMinutes = Number(resource.requiredMinutes || 0);
   const progressSeconds = Number(resource.progressSeconds || 0);
   return (
     <article className="overflow-hidden rounded-2xl border border-white/80 bg-white/80 shadow-lg shadow-blue-950/5 backdrop-blur">
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
         <div className="flex min-w-0 items-center gap-3"><span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-700"><FileText size={21} /></span><div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-blue-700">PDF resource</p><h3 className="mt-1 truncate font-bold text-slate-900"><TranslatableText text={resource.title} /></h3>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            {requiredMinutes > 0 && <span className="inline-flex items-center gap-1"><Clock3 size={12} /> {formatMinutes(requiredMinutes * 60)} required</span>}
-            {progressSeconds > 0 && <span className="text-blue-700">{formatMinutes(progressSeconds)} spent</span>}
-            {resource.isCompleted && <span className="inline-flex items-center gap-1 text-emerald-700"><CheckCircle2 size={12} /> Done</span>}
-          </div>
+          {!isAdmin && (
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              {requiredMinutes > 0 && <span className="inline-flex items-center gap-1"><Clock3 size={12} /> {formatMinutes(requiredMinutes * 60)} required</span>}
+              {progressSeconds > 0 && <span className="text-blue-700">{formatMinutes(progressSeconds)} spent</span>}
+              {resource.isCompleted && <span className="inline-flex items-center gap-1 text-emerald-700"><CheckCircle2 size={12} /> Done</span>}
+            </div>
+          )}
         </div></div>
         {url && !locked && <div className="flex flex-wrap gap-2"><a href={url} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-bold text-white"><ExternalLink size={14} /> Open in new tab</a><a href={url} download className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-blue-100 bg-blue-50 px-4 py-2.5 text-xs font-bold text-blue-700"><Download size={14} /> Download</a></div>}
       </div>
       {locked && <div className="mx-4 mb-3 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800"><LockKeyhole size={14} className="mr-1 inline" /> Complete the previous resource to unlock this document.</div>}
-      {url && !locked && <details className="border-t border-slate-100"><summary className="min-h-11 cursor-pointer px-5 py-3 text-xs font-semibold text-slate-500">Preview document</summary><iframe src={url} title={resource.title} className="h-[min(70vh,620px)] w-full border-t border-slate-100 bg-white" loading="lazy" /></details>}
       {resource.tests?.length > 0 && <ResourceTests tests={resource.tests} courseSlug={course.slug} />}
     </article>
   );
@@ -242,11 +247,11 @@ function ImageResource({ resource }) {
   );
 }
 
-function ResourceSequence({ resources = [], course }) {
+function ResourceSequence({ resources = [], course, isAdmin = false }) {
   if (!resources.length) return <div className="rounded-2xl border border-dashed border-slate-200 bg-white/55 p-5 text-sm text-slate-500">No videos, documents, or images have been added to this section yet.</div>;
   return <div className="space-y-4">{resources.map((resource) => {
-    if (resource.type === "video") return <div key={resource.id} data-resource-id={resource.id}><VideoResource resource={resource} course={course} /></div>;
-    if (resource.type === "pdf") return <div key={resource.id} data-resource-id={resource.id}><PdfResource resource={resource} course={course} /></div>;
+    if (resource.type === "video") return <div key={resource.id} data-resource-id={resource.id}><VideoResource resource={resource} course={course} isAdmin={isAdmin} /></div>;
+    if (resource.type === "pdf") return <div key={resource.id} data-resource-id={resource.id}><PdfResource resource={resource} course={course} isAdmin={isAdmin} /></div>;
     if (resource.type === "image") return <div key={resource.id} data-resource-id={resource.id}><ImageResource resource={resource} /></div>;
     return null;
   })}</div>;
@@ -530,7 +535,7 @@ function CourseView({ slug }) {
         <div className="absolute -right-20 -top-28 h-72 w-72 rounded-full bg-cyan-100/60 blur-3xl" />
         <div className="relative grid gap-6 md:grid-cols-[1fr_230px] md:items-start">
           <div className="flex min-w-0 items-start gap-4"><span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-50 to-cyan-100 text-blue-700 sm:h-16 sm:w-16"><CourseIcon name={course.icon} className="h-8 w-8" /></span><div className="min-w-0"><p className="text-xs font-bold uppercase tracking-[0.17em] text-blue-700">Training module</p><h1 className="mt-1 break-words text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">{course.title}</h1><p className="mt-3 bg-gradient-to-r from-blue-700 via-blue-600 to-cyan-600 bg-clip-text text-2xl font-black leading-tight text-transparent sm:text-3xl">{course.heroHeading || course.title}</p><p className="mt-3 max-w-3xl whitespace-pre-line text-sm font-semibold leading-7 text-slate-700 sm:text-base">{course.heroDescription || ""}</p>{course.overview && <p className="mt-3 max-w-3xl whitespace-pre-line text-sm leading-7 text-slate-600">{course.overview}</p>}</div></div>
-          <div className="rounded-2xl border border-blue-100 bg-blue-50/80 p-4 sm:p-5"><div className="flex items-center justify-between gap-2"><p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-blue-700"><Clock3 size={14} /> Time spent</p>{course.isCompleted ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-800"><CheckCircle2 size={13} /> Complete</span> : <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-slate-600">In progress</span>}</div><p className="mt-2 text-xl font-black text-slate-900">{formatMinutes(course.progressSeconds)} <span className="text-sm font-semibold text-slate-500">/ {targetMinutes} min</span></p><div className="mt-3 h-2.5 overflow-hidden rounded-full bg-white"><div className={`h-full rounded-full transition-all duration-700 ${course.timeCompleted ? "bg-emerald-500" : "bg-gradient-to-r from-blue-700 to-cyan-500"}`} style={{ width: `${progressPercent}%` }} /></div><p className="mt-2 text-xs leading-5 text-slate-500">{course.testRequired ? (course.testPassed ? "Test passed · " : "Pass the test and ") : ""}{course.timeCompleted ? "Time requirement met" : "Time is saved while this page is open"}</p></div>
+          {!isAdmin && <div className="rounded-2xl border border-blue-100 bg-blue-50/80 p-4 sm:p-5"><div className="flex items-center justify-between gap-2"><p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-blue-700"><Clock3 size={14} /> Time spent</p>{course.isCompleted ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-800"><CheckCircle2 size={13} /> Complete</span> : <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-slate-600">In progress</span>}</div><p className="mt-2 text-xl font-black text-slate-900">{formatMinutes(course.progressSeconds)} <span className="text-sm font-semibold text-slate-500">/ {targetMinutes} min</span></p><div className="mt-3 h-2.5 overflow-hidden rounded-full bg-white"><div className={`h-full rounded-full transition-all duration-700 ${course.timeCompleted ? "bg-emerald-500" : "bg-gradient-to-r from-blue-700 to-cyan-500"}`} style={{ width: `${progressPercent}%` }} /></div><p className="mt-2 text-xs leading-5 text-slate-500">{course.testRequired ? (course.testPassed ? "Test passed · " : "Pass the test and ") : ""}{course.timeCompleted ? "Time requirement met" : "Time is saved while this page is open"}</p></div>}
         </div>
       </header>
 
@@ -555,9 +560,9 @@ function CourseView({ slug }) {
         </section>
       )}
 
-      {sections.length > 0 && <section className="mt-8 space-y-4" aria-label="Training sections">{sections.map((section) => <article key={section.id || section.slug} className="space-y-4"><SectionContent section={section} />{section.resources?.length > 0 && <ResourceSequence resources={section.resources} course={course} />}</article>)}</section>}
+      {sections.length > 0 && <section className="mt-8 space-y-4" aria-label="Training sections">{sections.map((section) => <article key={section.id || section.slug} className="space-y-4"><SectionContent section={section} />{section.resources?.length > 0 && <ResourceSequence resources={section.resources} course={course} isAdmin={isAdmin} />}</article>)}</section>}
       {!sections.length && course.overview && <section className="mt-8"><SectionContent section={{ title: "Module overview", content: course.overview, sectionType: "paragraph" }} /></section>}
-      {moduleResources.length > 0 && <section className="mt-8"><div className="mb-4"><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Ordered learning materials</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">{course.title} resources</h2></div><ResourceSequence resources={moduleResources} course={course} /></section>}
+      {moduleResources.length > 0 && <section className="mt-8"><div className="mb-4"><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Ordered learning materials</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">{course.title} resources</h2></div><ResourceSequence resources={moduleResources} course={course} isAdmin={isAdmin} /></section>}
 
       <TrainingTest key={`${course.slug}-${course.test?.id || "none"}`} course={course} onCompleted={onTestCompleted} />
 

@@ -121,3 +121,95 @@ details > summary::-webkit-details-marker {
     transition-duration: 0.01ms !important;
   }
 }
+
+/*
+ * Global dark-mode overrides.
+ *
+ * Many components use hard-coded light Tailwind utility classes (bg-white, text-slate-900,
+ * etc.) without per-element `dark:` variants. Rather than editing every component (risky for
+ * the "don't disturb tables and rows" constraint), these overrides map those common light
+ * classes to their dark equivalents when `.dark` is active on <html>. They live in the
+ * utilities layer so they override the generated utilities by specificity (.dark .x > .x).
+ * Purely additive — light mode is completely unaffected.
+ */
+@layer utilities {
+  /* ---- Backgrounds: white → dark surface ---- */
+  .dark .bg-white { background-color: var(--zd-surface); }
+  .dark .bg-white\/95 { background-color: color-mix(in srgb, var(--zd-surface) 95%, transparent); }
+  .dark .bg-white\/90 { background-color: color-mix(in srgb, var(--zd-surface) 90%, transparent); }
+  .dark .bg-white\/85 { background-color: color-mix(in srgb, var(--zd-surface) 85%, transparent); }
+  .dark .bg-white\/80 { background-color: color-mix(in srgb, var(--zd-surface) 80%, transparent); }
+  .dark .bg-white\/75 { background-color: color-mix(in srgb, var(--zd-surface) 75%, transparent); }
+  .dark .bg-white\/70 { background-color: color-mix(in srgb, var(--zd-surface) 70%, transparent); }
+  .dark .bg-white\/60 { background-color: color-mix(in srgb, var(--zd-surface) 60%, transparent); }
+  .dark .bg-white\/55 { background-color: color-mix(in srgb, var(--zd-surface) 55%, transparent); }
+  .dark .bg-white\/50 { background-color: color-mix(in srgb, var(--zd-surface) 50%, transparent); }
+  .dark .bg-white\/40 { background-color: color-mix(in srgb, var(--zd-surface) 40%, transparent); }
+  .dark .bg-white\/25 { background-color: color-mix(in srgb, var(--zd-surface) 25%, transparent); }
+  .dark .bg-white\/20 { background-color: color-mix(in srgb, var(--zd-surface) 20%, transparent); }
+  .dark .bg-white\/15 { background-color: color-mix(in srgb, var(--zd-surface) 15%, transparent); }
+  .dark .bg-white\/10 { background-color: color-mix(in srgb, var(--zd-surface) 10%, transparent); }
+
+  /* ---- Backgrounds: slate tints → dark slate ---- */
+  .dark .bg-slate-50 { background-color: var(--zd-surface-soft); }
+  .dark .bg-slate-100 { background-color: color-mix(in srgb, var(--zd-surface-soft) 80%, transparent); }
+  .dark .bg-slate-200 { background-color: color-mix(in srgb, var(--zd-border) 60%, transparent); }
+
+  /* ---- Backgrounds: tinted accents → dark accent tints ---- */
+  .dark .bg-blue-50 { background-color: color-mix(in srgb, var(--zd-blue) 14%, transparent); }
+  .dark .bg-blue-100 { background-color: color-mix(in srgb, var(--zd-blue) 22%, transparent); }
+  .dark .bg-cyan-50 { background-color: color-mix(in srgb, var(--zd-cyan) 14%, transparent); }
+  .dark .bg-cyan-100 { background-color: color-mix(in srgb, var(--zd-cyan) 22%, transparent); }
+  .dark .bg-emerald-50 { background-color: color-mix(in srgb, #10b981 14%, transparent); }
+  .dark .bg-emerald-100 { background-color: color-mix(in srgb, #10b981 22%, transparent); }
+  .dark .bg-amber-50 { background-color: color-mix(in srgb, #f59e0b 14%, transparent); }
+  .dark .bg-amber-100 { background-color: color-mix(in srgb, #f59e0b 22%, transparent); }
+  .dark .bg-rose-50 { background-color: color-mix(in srgb, #f43f5e 14%, transparent); }
+  .dark .bg-rose-100 { background-color: color-mix(in srgb, #f43f5e 22%, transparent); }
+  .dark .bg-indigo-50 { background-color: color-mix(in srgb, #6366f1 14%, transparent); }
+  .dark .bg-indigo-100 { background-color: color-mix(in srgb, #6366f1 22%, transparent); }
+
+  /* ---- Borders: light borders → dark border ---- */
+  .dark .border-white { border-color: var(--zd-border); }
+  .dark .border-white\/80 { border-color: color-mix(in srgb, var(--zd-border) 70%, transparent); }
+  .dark .border-white\/70 { border-color: color-mix(in srgb, var(--zd-border) 60%, transparent); }
+  .dark .border-white\/60 { border-color: color-mix(in srgb, var(--zd-border) 50%, transparent); }
+  .dark .border-slate-200 { border-color: var(--zd-border); }
+  .dark .border-slate-100 { border-color: color-mix(in srgb, var(--zd-border) 50%, transparent); }
+  .dark .border-blue-100 { border-color: color-mix(in srgb, var(--zd-blue) 35%, transparent); }
+  .dark .border-blue-200 { border-color: color-mix(in srgb, var(--zd-blue) 45%, transparent); }
+  .dark .border-emerald-200 { border-color: color-mix(in srgb, #10b981 45%, transparent); }
+  .dark .border-amber-200 { border-color: color-mix(in srgb, #f59e0b 45%, transparent); }
+  .dark .border-rose-200 { border-color: color-mix(in srgb, #f43f5e 45%, transparent); }
+  .dark .border-indigo-200 { border-color: color-mix(in srgb, #6366f1 45%, transparent); }
+
+  /* ---- Text: dark shades → light ---- */
+  .dark .text-slate-950 { color: #f1f5f9; }
+  .dark .text-slate-900 { color: #e2e8f0; }
+  .dark .text-slate-800 { color: #cbd5e1; }
+  .dark .text-slate-700 { color: #cbd5e1; }
+  .dark .text-slate-600 { color: #94a3b8; }
+  .dark .text-slate-500 { color: var(--zd-text-muted); }
+  .dark .text-slate-400 { color: #94a3b8; }
+  .dark .text-slate-300 { color: #cbd5e1; }
+  .dark .text-blue-950 { color: #dbeafe; }
+  .dark .text-blue-900 { color: #bfdbfe; }
+  .dark .text-blue-800 { color: #93c5fd; }
+  .dark .text-blue-700 { color: var(--zd-blue); }
+  .dark .text-blue-600 { color: var(--zd-blue); }
+  .dark .text-cyan-700 { color: var(--zd-cyan); }
+  .dark .text-emerald-900 { color: #d1fae5; }
+  .dark .text-emerald-800 { color: #6ee7b7; }
+  .dark .text-emerald-700 { color: #34d399; }
+  .dark .text-amber-900 { color: #fde68a; }
+  .dark .text-amber-800 { color: #fcd34d; }
+  .dark .text-amber-700 { color: #fbbf24; }
+  .dark .text-rose-700 { color: #fda4af; }
+  .dark .text-rose-800 { color: #fda4af; }
+  .dark .text-indigo-900 { color: #e0e7ff; }
+  .dark .text-indigo-800 { color: #a5b4fc; }
+  .dark .text-indigo-700 { color: #818cf8; }
+
+  /* ---- Dividers ---- */
+  .dark .divide-slate-100 > * + * { border-color: color-mix(in srgb, var(--zd-border) 50%, transparent); }
+}

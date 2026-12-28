@@ -25,8 +25,9 @@ function formatMinutes(seconds) {
   return Math.floor(Number(seconds || 0) / 60);
 }
 
-function TrainingCard({ course, index, previousTitle }) {
-  const unlocked = Boolean(course.isUnlocked);
+function TrainingCard({ course, index, previousTitle, isAdmin = false }) {
+  // Admins never see locked logic or progress bars — every module is unlocked for them.
+  const unlocked = isAdmin || Boolean(course.isUnlocked);
   const estimate = Math.max(1, Number(course.estimatedMinutes || 1));
   const spent = formatMinutes(course.progressSeconds);
   const completed = Boolean(course.isCompleted);
@@ -42,7 +43,7 @@ function TrainingCard({ course, index, previousTitle }) {
       <h2 className={`mt-2 text-xl font-extrabold ${unlocked ? "text-slate-900 group-hover:text-blue-700" : "text-slate-600"}`}>{course.title}</h2>
       <p className="mt-2 min-h-[3.5rem] text-sm leading-6 text-slate-600">{course.shortDesc || course.shortDescription || course.heroDescription || course.overview}</p>
       <div className="mt-5 flex items-center justify-between gap-3 text-xs font-semibold text-slate-500"><span className="inline-flex items-center gap-1.5"><Clock3 size={14} /> {estimate} min</span>{unlocked && <span className="inline-flex items-center gap-1 text-blue-700">{completed ? "Review" : "Open training"}<ArrowRight size={14} className="transition-transform group-hover:translate-x-1" /></span>}</div>
-      <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full transition-all ${completed ? "bg-emerald-500" : "bg-gradient-to-r from-blue-600 to-cyan-500"}`} style={{ width: `${percent}%` }} /></div>
+      {!isAdmin && <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full transition-all ${completed ? "bg-emerald-500" : "bg-gradient-to-r from-blue-600 to-cyan-500"}`} style={{ width: `${percent}%` }} /></div>}
       {!unlocked && <p className="mt-4 rounded-xl bg-slate-200/70 px-3 py-2 text-xs font-medium leading-5 text-slate-600">Finish the required time in <strong>{previousTitle || "the previous training"}</strong> to unlock this training.</p>}
     </article>
   );
@@ -61,7 +62,14 @@ function TrainingDashboard() {
       const items = await getTrainingCourses();
       setCourses(items.length ? items : staticFallback());
       if (!items.length) setError("The training catalogue is empty; showing the built-in course list.");
-      setUser(getCurrentUser());
+      // Refresh the user from the server so the RolePicker shows roles the admin may have
+      // assigned after this learner last logged in — the stored session can be stale.
+      try {
+        const fresh = await refreshCurrentUser();
+        setUser(fresh || getCurrentUser());
+      } catch {
+        setUser(getCurrentUser());
+      }
     } catch (requestError) {
       setCourses(staticFallback());
       setUser(getCurrentUser());
@@ -110,7 +118,7 @@ function TrainingDashboard() {
       <div className="mt-7 flex flex-col justify-between gap-3 sm:flex-row sm:items-end"><div><p className="text-xs font-bold uppercase tracking-[0.18em] text-blue-700">{courses.length} modules · one sequence</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">Choose your next step</h2></div><p className="text-xs font-medium text-slate-500">Each training unlocks when the prior time target and test are complete.</p></div>
       {error && <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" role="status">{error} <button type="button" onClick={loadCourses} className="ml-2 font-bold underline">Retry</button></div>}
       <div className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
-        {courses.map((course, index) => <TrainingCard key={course.id || course.slug} course={course} index={index} previousTitle={courses[index - 1]?.title} />)}
+        {courses.map((course, index) => <TrainingCard key={course.id || course.slug} course={course} index={index} previousTitle={courses[index - 1]?.title} isAdmin={user?.role === "admin"} />)}
       </div>
       {!courses.length && <div className="mt-6 rounded-2xl border border-dashed border-slate-300 bg-white/65 p-12 text-center text-sm text-slate-500">No training modules are available.</div>}
     </section>

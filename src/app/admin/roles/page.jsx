@@ -1,12 +1,33 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { Component, useCallback, useEffect, useState } from "react";
 import { ArrowLeft, Check, Plus, Save, Trash2, UserCog } from "lucide-react";
 import AuthGuard from "@/components/AuthGuard";
 import {
   createRole, deleteRole, getAdminModules, getRoles, syncRoleSections, updateRole,
 } from "@/lib/content";
+
+// Wrap the roles list so a single malformed role never crashes the whole page.
+class RoleCardBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-5 text-sm text-rose-700">
+          This role could not be rendered safely. Delete it or fix its data, then reload.
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function StatusMessage({ message, error = false }) {
   if (!message) return null;
@@ -14,12 +35,14 @@ function StatusMessage({ message, error = false }) {
 }
 
 function RoleCard({ role, allSections, onMessage, onChanged }) {
-  const [editing, setEditing] = useState({ name: role.name, description: role.description || "" });
-  const [selectedSections, setSelectedSections] = useState(new Set(role.sections.map((s) => s.id)));
+  // Defensive: never assume role.sections exists (it can be null after a partial merge).
+  const roleSections = Array.isArray(role.sections) ? role.sections : [];
+  const [editing, setEditing] = useState({ name: role.name ?? "", description: role.description ?? "" });
+  const [selectedSections, setSelectedSections] = useState(() => new Set(roleSections.map((s) => s.id)));
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    setSelectedSections(new Set(role.sections.map((s) => s.id)));
+    setSelectedSections(new Set(roleSections.map((s) => s.id)));
   }, [role]);
 
   function toggleSection(id) {
@@ -65,9 +88,9 @@ function RoleCard({ role, allSections, onMessage, onChanged }) {
         <div className="flex min-w-0 items-start gap-3">
           <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700"><UserCog size={20} /></span>
           <div className="min-w-0">
-            <h3 className="text-lg font-extrabold text-slate-900">{role.name}</h3>
+            <h3 className="text-lg font-extrabold text-slate-900">{role.name ?? "Untitled role"}</h3>
             <p className="mt-1 text-xs text-slate-500">{role.description || "No description."}</p>
-            <p className="mt-1 text-[11px] font-semibold text-slate-400">{role.sections.length} section(s) assigned</p>
+            <p className="mt-1 text-[11px] font-semibold text-slate-400">{roleSections.length} section(s) assigned</p>
           </div>
         </div>
         <button type="button" onClick={remove} disabled={busy} className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-rose-500 hover:bg-rose-50 disabled:opacity-30"><Trash2 size={16} /></button>
@@ -167,7 +190,11 @@ function RolesManager() {
 
       <div className="mt-6 space-y-4">
         {roles.length === 0 && <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 px-5 py-10 text-center text-sm text-slate-500">No roles yet. Create your first role above.</div>}
-        {roles.map((role) => <RoleCard key={role.id} role={role} allSections={allSections} onMessage={(text, isErr) => { setMessage(text); setError(Boolean(isErr)); }} onChanged={load} />)}
+        {roles.map((role) => (
+          <RoleCardBoundary key={role.id}>
+            <RoleCard role={role} allSections={allSections} onMessage={(text, isErr) => { setMessage(text); setError(Boolean(isErr)); }} onChanged={load} />
+          </RoleCardBoundary>
+        ))}
       </div>
     </section>
   );
