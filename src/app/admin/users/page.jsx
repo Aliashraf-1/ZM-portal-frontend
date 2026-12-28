@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Check, Clock3, LoaderCircle, ShieldCheck, UserRound, CalendarDays, Layers3, ArrowLeft } from "lucide-react";
-import { getAllUsers, getUserDetail } from "@/lib/auth";
+import { Check, Clock3, LoaderCircle, ShieldCheck, UserRound, CalendarDays, Layers3, ArrowLeft, Trash2 } from "lucide-react";
+import { deleteUser, getAllUsers, getUserDetail } from "@/lib/auth";
 import { getRoles, syncUserRoles } from "@/lib/content";
+import { ActivityTrendChart, CompletionDonut, TimePerModuleChart } from "@/components/ProgressCharts";
 
 function formatDate(value) {
   if (!value) return "—";
@@ -83,6 +84,18 @@ export default function AdminUsersPage() {
     }
   }
 
+  async function removeUser(target) {
+    if (!window.confirm(`Delete the account “${target.name}”? This removes their training progress, applications, and tokens permanently. This cannot be undone.`)) return;
+    setError("");
+    try {
+      await deleteUser(target.id);
+      setSelected(null);
+      await loadUsers();
+    } catch (requestError) {
+      setError(requestError.message || "Could not delete the user.");
+    }
+  }
+
   if (selected) {
     const { user, summary, modules, visits } = selected;
     return (
@@ -90,7 +103,10 @@ export default function AdminUsersPage() {
         <button type="button" onClick={() => setSelected(null)} className="mb-5 inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white/80 px-4 py-2 text-sm font-semibold text-slate-600 hover:text-blue-700"><ArrowLeft size={15} /> Back to users</button>
         <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div className="flex items-center gap-3"><span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-blue-700"><UserRound size={22} /></span><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">User overview</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">{user.name}</h2><p className="mt-1 break-all text-sm text-slate-500">{user.email}</p></div></div>
-          <span className={`inline-flex items-center gap-1 rounded-full px-3 py-2 text-xs font-bold ${user.role === "admin" ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-600"}`}>{user.role === "admin" && <ShieldCheck size={13} />}{user.role}</span>
+          <div className="flex items-center gap-2">
+            <span className={`inline-flex items-center gap-1 rounded-full px-3 py-2 text-xs font-bold ${user.role === "admin" ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-600"}`}>{user.role === "admin" && <ShieldCheck size={13} />}{user.role}</span>
+            <button type="button" onClick={() => removeUser(user)} className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-bold text-rose-700 transition hover:bg-rose-100"><Trash2 size={15} /> Delete account</button>
+          </div>
         </div>
 
         {user.role !== "admin" && (
@@ -118,26 +134,29 @@ export default function AdminUsersPage() {
         )}
 
         <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-lg shadow-blue-950/5 backdrop-blur"><p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-blue-700"><Clock3 size={14} /> Total time</p><p className="mt-2 text-2xl font-black text-slate-900">{formatTime(summary.totalTrainingSeconds)}</p></div>
-          <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-lg shadow-blue-950/5 backdrop-blur"><p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-blue-700"><Layers3 size={14} /> Modules completed</p><p className="mt-2 text-2xl font-black text-slate-900">{summary.modulesCompleted} <span className="text-sm font-semibold text-slate-500">/ {summary.modulesTotal}</span></p></div>
-          <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-lg shadow-blue-950/5 backdrop-blur"><p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-blue-700"><CalendarDays size={14} /> Joined</p><p className="mt-2 text-2xl font-black text-slate-900">{formatDate(user.createdAt)}</p></div>
+          <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-lg shadow-blue-950/5 backdrop-blur dark:border-slate-700/60 dark:bg-slate-800/80"><p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-blue-700 dark:text-blue-400"><Clock3 size={14} /> Total time</p><p className="mt-2 text-2xl font-black text-slate-900 dark:text-slate-100">{formatTime(summary.totalTrainingSeconds)}</p></div>
+          <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-lg shadow-blue-950/5 backdrop-blur dark:border-slate-700/60 dark:bg-slate-800/80"><CompletionDonut completed={summary.modulesCompleted} total={summary.modulesTotal} /></div>
+          <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-lg shadow-blue-950/5 backdrop-blur dark:border-slate-700/60 dark:bg-slate-800/80"><p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-blue-700 dark:text-blue-400"><CalendarDays size={14} /> Joined</p><p className="mt-2 text-2xl font-black text-slate-900 dark:text-slate-100">{formatDate(user.createdAt)}</p></div>
         </div>
 
-        <h3 className="mb-3 text-lg font-black text-slate-950">Time per module</h3>
-        <div className="mb-8 space-y-3">
-          {modules.length === 0 && <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 px-6 py-10 text-center text-sm text-slate-500">No training activity recorded for this user yet.</div>}
+        <h3 className="mb-3 text-lg font-black text-slate-950 dark:text-slate-100">Time per module</h3>
+        <div className="mb-8 space-y-6">
+          <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-700/60 dark:bg-slate-800/80">
+            <p className="mb-4 text-xs font-bold uppercase tracking-wide text-slate-400">Progress chart</p>
+            <TimePerModuleChart modules={modules} />
+          </div>
           {modules.map((module) => (
-            <div key={module.id} className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-sm backdrop-blur">
+            <div key={module.id} className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-700/60 dark:bg-slate-800/80">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0"><h4 className="truncate font-extrabold text-slate-900">{module.title}</h4><p className="text-xs text-slate-500">{module.slug} · target {module.estimatedMinutes} min</p></div>
+                <div className="min-w-0"><h4 className="truncate font-extrabold text-slate-900 dark:text-slate-100">{module.title}</h4><p className="text-xs text-slate-500 dark:text-slate-400">{module.slug} · target {module.estimatedMinutes} min</p></div>
                 <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-3 py-1.5 text-blue-700"><Clock3 size={12} /> {formatTime(module.seconds)}</span>
-                  {module.completed ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1.5 text-emerald-700">Completed {formatDate(module.completedAt)}</span> : <span className="rounded-full bg-slate-100 px-3 py-1.5 text-slate-600">{module.testRequired && !module.testPassed ? "Test pending" : "In progress"}</span>}
-                  {module.testRequired && <span className={`rounded-full px-3 py-1.5 ${module.testPassed ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>{module.testPassed ? `Test ${module.testScore}%` : "Test not passed"}</span>}
+                  <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-3 py-1.5 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300"><Clock3 size={12} /> {formatTime(module.seconds)}</span>
+                  {module.completed ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1.5 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">Completed {formatDate(module.completedAt)}</span> : <span className="rounded-full bg-slate-100 px-3 py-1.5 text-slate-600 dark:bg-slate-700 dark:text-slate-300">{module.testRequired && !module.testPassed ? "Test pending" : "In progress"}</span>}
+                  {module.testRequired && <span className={`rounded-full px-3 py-1.5 ${module.testPassed ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300" : "bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"}`}>{module.testPassed ? `Test ${module.testScore}%` : "Test not passed"}</span>}
                 </div>
               </div>
               {/* Loading/completion bar for the module */}
-              <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-slate-100">
+              <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-700">
                 <div className={`h-full rounded-full ${module.completed ? "bg-emerald-500" : "bg-gradient-to-r from-blue-700 to-cyan-500"}`} style={{ width: `${Math.min(100, Math.round((module.seconds / (module.estimatedMinutes * 60)) * 100))}%` }} />
               </div>
               {module.documents?.length > 0 && (
@@ -145,12 +164,12 @@ export default function AdminUsersPage() {
                   <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-slate-400">Documents under this module</p>
                   <div className="space-y-2">
                     {module.documents.map((doc) => (
-                      <div key={doc.id} className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 px-3 py-2 text-sm">
-                        <span className="min-w-0 truncate font-semibold text-slate-700">{doc.title} <span className="text-xs text-slate-400">({doc.type})</span></span>
+                      <div key={doc.id} className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 px-3 py-2 text-sm dark:bg-slate-700/50">
+                        <span className="min-w-0 truncate font-semibold text-slate-700 dark:text-slate-200">{doc.title} <span className="text-xs text-slate-400">({doc.type})</span></span>
                         <span className="flex shrink-0 items-center gap-2 text-xs font-semibold">
-                          <span className="text-blue-700">{formatTime(doc.seconds)}</span>
+                          <span className="text-blue-700 dark:text-blue-300">{formatTime(doc.seconds)}</span>
                           {doc.requiredMinutes > 0 && <span className="text-slate-400">/ {doc.requiredMinutes}m</span>}
-                          {doc.completed ? <span className="text-emerald-700">✓</span> : <span className="text-slate-400">…</span>}
+                          {doc.completed ? <span className="text-emerald-700 dark:text-emerald-300">✓</span> : <span className="text-slate-400">…</span>}
                         </span>
                       </div>
                     ))}
@@ -161,7 +180,8 @@ export default function AdminUsersPage() {
           ))}
         </div>
 
-        <h3 className="mb-3 text-lg font-black text-slate-950">Visit frequency</h3>
+        <h3 className="mb-3 text-lg font-black text-slate-950 dark:text-slate-100">Visit frequency</h3>
+        <div className="mb-6"><ActivityTrendChart visits={visits} /></div>
         <div className="space-y-3">
           {visits.length === 0 && <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 px-6 py-10 text-center text-sm text-slate-500">No module visits recorded yet.</div>}
           {visits.map((visit) => (

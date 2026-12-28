@@ -10,9 +10,15 @@ export const metadata = {
   description: "Real estate operations, training, and career applications with Zameen Dost.",
 };
 
+// Apply the saved/system theme before React hydrates to avoid a flash of the wrong theme.
+const themeScript = `(function(){try{var t=localStorage.getItem('zd_theme');if(t!=='light'&&t!=='dark'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}if(t==='dark'){document.documentElement.classList.add('dark');}}catch(e){}})();`;
+
 export default function RootLayout({ children }) {
   return (
     <html lang="en">
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+      </head>
       <body className="min-h-screen antialiased">
         <AuthBootstrap />
         <Navbar />

@@ -16,7 +16,29 @@ export default function RolePicker({ user = getCurrentUser(), onSelected }) {
   if (!user || user.role === "admin") return null;
 
   const roles = user.roles || [];
-  if (roles.length === 0) return null;
+  // If the backend reported roles but none loaded (e.g. roles tables not migrated yet),
+  // show a clear message instead of silently rendering nothing.
+  const hasAssignedRoles = Array.isArray(user.roles);
+  if (roles.length === 0) {
+    if (!hasAssignedRoles) return null;
+    return (
+      <section className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5 shadow-lg shadow-amber-950/5 sm:p-6">
+        <div className="flex items-start gap-3">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+            <UserCog size={20} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-bold uppercase tracking-[0.16em] text-amber-700">Role selection</p>
+            <h2 className="mt-1 text-lg font-black text-slate-950">Role section is not ready yet</h2>
+            <p className="mt-1 text-sm leading-6 text-slate-600">
+              Your account has roles assigned, but the role tables are not set up on the server yet. Run the
+              database migration, then refresh this page to choose your role.
+            </p>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   const selected = user.selectedRoleId;
   const selectedRole = roles.find((role) => role.id === selected);

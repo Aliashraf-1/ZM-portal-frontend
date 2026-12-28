@@ -33,15 +33,19 @@ function safeUrl(value) {
 
 // ---- In-module English -> Urdu translator (#5) ----
 // Translates ONLY the content it wraps (a single section, PDF title, or test question) —
-// never the whole module. Shows an English/Urdu toggle with a short status while working.
-function TranslatableText({ text, className = "", children }) {
+// never the whole module. When translated, shows BOTH the Urdu translation and the original
+// English side by side (bilingual), so learners can read either language.
+function TranslatableText({ text, className = "", children, bilingual = true }) {
   const [translated, setTranslated] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [showEnglish, setShowEnglish] = useState(true);
+
+  const source = text ?? children ?? "";
 
   const doTranslate = async () => {
     setBusy(true);
     try {
-      const urdu = await translateToUrdu(text ?? children ?? "");
+      const urdu = await translateToUrdu(source);
       setTranslated(urdu);
     } catch {
       setTranslated("Translation is unavailable right now.");
@@ -50,18 +54,33 @@ function TranslatableText({ text, className = "", children }) {
     }
   };
 
-  const render = translated ?? (children ?? text);
+  const reset = () => {
+    setTranslated(null);
+    setShowEnglish(true);
+  };
 
   return (
     <span className={className}>
-      <span className="whitespace-pre-line">{render}</span>
+      {translated !== null ? (
+        <span className="whitespace-pre-line">
+          <span className="font-semibold text-blue-800 dark:text-blue-300">{translated}</span>
+          {bilingual && showEnglish && source ? (
+            <>
+              {"\n"}
+              <span className="text-slate-500 dark:text-slate-400">{source}</span>
+            </>
+          ) : null}
+        </span>
+      ) : (
+        <span className="whitespace-pre-line">{children ?? text}</span>
+      )}
       <button
         type="button"
-        onClick={doTranslate}
+        onClick={translated !== null ? reset : doTranslate}
         disabled={busy}
-        className="ml-2 inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700 transition hover:bg-blue-100 disabled:opacity-50"
+        className="ml-2 inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700 transition hover:bg-blue-100 disabled:opacity-50 dark:border-blue-700/50 dark:bg-blue-900/40 dark:text-blue-300 dark:hover:bg-blue-900/60"
       >
-        {busy ? "Translating…" : translated ? "EN" : "اردو"}
+        {busy ? "Translating…" : translated !== null ? "EN" : "اردو"}
       </button>
     </span>
   );

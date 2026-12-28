@@ -83,3 +83,8 @@ export async function getUserDetail(userId) {
   const response = await apiRequest(`admin/users/${encodeURIComponent(userId)}`);
   return response;
 }
+
+// Delete a user account (#4). The backend removes the user and all related data.
+export async function deleteUser(userId) {
+  return apiRequest(`admin/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
+}

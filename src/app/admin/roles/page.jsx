@@ -75,10 +75,10 @@ function RoleCard({ role, allSections, onMessage, onChanged }) {
 
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
         <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Role name</span>
-          <input value={editing.name} onChange={(event) => setEditing((c) => ({ ...c, name: event.currentTarget.value }))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" />
+          <input value={editing.name || ""} onChange={(event) => setEditing((c) => ({ ...c, name: event.currentTarget.value }))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" />
         </label>
         <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Description</span>
-          <input value={editing.description} onChange={(event) => setEditing((c) => ({ ...c, description: event.currentTarget.value }))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" />
+          <input value={editing.description || ""} onChange={(event) => setEditing((c) => ({ ...c, description: event.currentTarget.value }))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" />
         </label>
       </div>
 

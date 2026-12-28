@@ -6,7 +6,8 @@ import { ArrowDown, ArrowUp, CheckCircle2, Clock3, FileText, Image as ImageIcon,
 import {
   createAdminTrainingTest, createTrainingQuestion, createTrainingResource, createTrainingSection,
   deleteAdminTrainingTest, deleteAdminTrainingTestById, deleteTrainingQuestion, deleteTrainingResource, deleteTrainingSection,
-  generateAdminTrainingTest, getAdminModule, getAdminTrainingTest, getTrainingResources, reorderTrainingQuestions,
+  generateAdminTrainingTest, getAdminModule, getAdminTrainingTest, getTrainingResources, importPdfQuestions,
+  reorderTrainingQuestions,
   reorderTrainingResources, reorderTrainingSections, updateAdminTrainingTest, updateAdminTrainingTestById, updateTrainingModule,
   updateTrainingQuestion, updateTrainingResource, updateTrainingSection, uploadTrainingResource,
 } from "@/lib/content";
@@ -154,6 +155,123 @@ function ResourceEditor({ moduleId, sections, resources, setResources, onMessage
         <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Required learning time (minutes)</span><input type="number" min="0" max="600" value={requiredMinutes} onChange={(event) => setRequiredMinutes(event.currentTarget.value)} placeholder="0 = no requirement" className="min-h-11 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm" /><span className="mt-1 block text-[11px] text-slate-400">Learners must spend this much time on the resource before the next one unlocks. 0 means no requirement.</span></label>{source === "url" ? <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Resource URL</span><input type="url" required value={url} onChange={(event) => setUrl(event.currentTarget.value)} placeholder="https://..." className="min-h-11 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm" /></label> : <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Choose {type === "video" ? "MP4, WebM, or Ogg video" : type === "pdf" ? "PDF document" : "image"}</span><input type="file" required accept={type === "video" ? ".mp4,.webm,.ogg,.ogv,video/mp4,video/webm,video/ogg" : type === "pdf" ? ".pdf,application/pdf" : ".jpg,.jpeg,.png,.webp,.gif,.avif,image/*"} onChange={(event) => { const selectedFile = event.currentTarget.files?.[0] || null; setFile(selectedFile); if (selectedFile && !title) setTitle(selectedFile.name.replace(/\.[^.]+$/, "")); }} className="block min-h-11 w-full text-xs text-slate-500 file:mr-3 file:min-h-10 file:rounded-lg file:border-0 file:bg-blue-50 file:px-3 file:py-2 file:text-xs file:font-bold file:text-blue-700" /><p className="mt-1 text-[11px] leading-5 text-slate-400">Max 2048 MB. Files over 8 MB are sent in resumable-size 5 MB chunks. Keep this tab open until complete.</p>{file && <div className="mt-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-600"><strong>Current file:</strong> {file.name} · {fileSize(file.size)}</div>}</label>}</div>{busy && source === "upload" && <div className="mt-4" role="status"><div className="flex justify-between text-xs font-semibold text-slate-600"><span>Uploading...</span><span>{progress}%</span></div><div className="mt-2 h-2.5 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-gradient-to-r from-blue-700 to-cyan-500 transition-all" style={{ width: `${progress}%` }} /></div></div>}<button type="submit" disabled={busy || (source === "upload" && !file)} className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50">{busy ? <LoaderCircle size={16} className="animate-spin" /> : source === "upload" ? <Upload size={16} /> : <Plus size={16} />}{busy ? "Please wait..." : "Add resource"}</button></form>
     {resources.length === 0 ? <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 px-5 py-10 text-center text-sm text-slate-500">No resources yet. Add a URL or upload a file above.</div> : <div className="space-y-3">{resources.map((resource) => { const values = { ...resource, ...(editing[resource.id] || {}) }; const group = resources.filter((item) => (item.section_id || null) === (resource.section_id || null)); const index = group.findIndex((item) => item.id === resource.id); const Icon = resource.type === "video" ? Play : resource.type === "pdf" ? FileText : ImageIcon; return <article key={resource.id} className="rounded-2xl border border-slate-200 bg-white/85 p-4 shadow-sm"><div className="flex items-start gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><Icon size={18} /></span><div className="min-w-0 flex-1"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{niceType(resource.type)} · {resource.source === "upload" ? "Uploaded file" : "External URL"} · {sectionLabel(resource.section_id)}</p><label className="mt-1 block"><span className="sr-only">Resource title</span><input value={values.title || ""} onChange={(event) => patchResource(resource.id, "title", event.currentTarget.value)} maxLength={255} className="min-h-10 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold text-slate-800" /></label></div><div className="flex shrink-0 items-center gap-0.5"><button type="button" onClick={() => moveResource(resource, -1)} disabled={busy || index === 0} aria-label={`Move ${resource.title} up`} className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-30"><ArrowUp size={16} /></button><button type="button" onClick={() => moveResource(resource, 1)} disabled={busy || index === group.length - 1} aria-label={`Move ${resource.title} down`} className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-30"><ArrowDown size={16} /></button><button type="button" onClick={() => removeResource(resource)} disabled={busy} aria-label={`Delete ${resource.title}`} className="flex h-10 w-10 items-center justify-center rounded-xl text-rose-500 hover:bg-rose-50 disabled:opacity-30"><Trash2 size={16} /></button></div></div><div className="mt-3 grid gap-3 sm:grid-cols-2"><label className="block"><span className="mb-1 block text-[11px] font-bold text-slate-500">Section</span><select value={values.section_id || ""} onChange={(event) => patchResource(resource.id, "section_id", event.currentTarget.value ? Number(event.currentTarget.value) : null)} className="min-h-10 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"><option value="">Main module resources</option>{sections.map((section) => <option key={section.id} value={section.id}>{section.title}</option>)}</select></label>{resource.type === "video" && <label className="block"><span className="mb-1 block text-[11px] font-bold text-slate-500">Duration (minutes)</span><input type="number" min="1" max="120" value={values.duration_minutes || ""} onChange={(event) => patchResource(resource.id, "duration_minutes", event.currentTarget.value ? Number(event.currentTarget.value) : null)} className="min-h-10 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" /></label>}<label className="block"><span className="mb-1 block text-[11px] font-bold text-slate-500">Required time (min)</span><input type="number" min="0" max="600" value={values.required_minutes ?? ""} onChange={(event) => patchResource(resource.id, "required_minutes", event.currentTarget.value === "" ? "" : Number(event.currentTarget.value))} className="min-h-10 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" placeholder="0" /></label>{resource.source === "url" && <label className="block sm:col-span-2"><span className="mb-1 block text-[11px] font-bold text-slate-500">URL</span><input type="url" value={values.url || ""} onChange={(event) => patchResource(resource.id, "url", event.currentTarget.value)} className="min-h-10 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" /></label>}</div><div className="mt-3 flex flex-wrap items-center justify-between gap-2"><span className="min-w-0 truncate text-[11px] text-slate-400">{resource.file_path || resource.url}</span><button type="button" onClick={() => saveResource(resource)} disabled={busy} className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-blue-50 px-4 py-2 text-xs font-bold text-blue-700 disabled:opacity-50"><Save size={14} /> Save changes</button></div></article>; })}</div>}
   </div>;
+}
+
+function ImportPdfPanel({ moduleId, tests, setTests, onMessage }) {
+  const [file, setFile] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [imported, setImported] = useState(null);
+  const [targetTestId, setTargetTestId] = useState("");
+
+  // Default the import target to the module-level test when one exists.
+  useEffect(() => {
+    if (!targetTestId && tests.length > 0) {
+      const moduleTest = tests.find((t) => t.placement_type === "module") || tests[0];
+      setTargetTestId(String(moduleTest.id));
+    }
+  }, [tests, targetTestId]);
+
+  async function analyze() {
+    if (!file) {
+      onMessage("Choose a PDF file first.", true);
+      return;
+    }
+    setBusy(true); onMessage(""); setImported(null);
+    try {
+      const result = await importPdfQuestions(moduleId, file);
+      const questions = result.questions || [];
+      setImported(questions);
+      onMessage(`${questions.length} question(s) detected. Review them, then add to a test.`);
+    } catch (error) {
+      onMessage(error.message || "Could not analyze the PDF.", true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function addToTest() {
+    if (!imported || imported.length === 0) return;
+    const testId = Number(targetTestId);
+    if (!testId) {
+      onMessage("Create or select a test to add the questions to.", true);
+      return;
+    }
+    const target = tests.find((t) => t.id === testId);
+    if (!target) {
+      onMessage("That test no longer exists.", true);
+      return;
+    }
+    // Append the imported questions to the target test's existing questions.
+    const baseSort = (target.questions || []).length;
+    const newQuestions = imported.map((q, i) => ({
+      id: `import-${Date.now()}-${i}`,
+      question: q.question,
+      question_type: q.question_type,
+      options: q.options,
+      correct_answer: q.correct_answer,
+      points: 1,
+      sort_order: baseSort + i + 1,
+    }));
+    setTests((current) => current.map((t) => t.id === testId
+      ? { ...t, questions: [...(t.questions || []), ...newQuestions] }
+      : t));
+    onMessage(`${newQuestions.length} question(s) added to “${target.title}”. Save the test to keep them.`);
+    setImported(null);
+    setFile(null);
+  }
+
+  return (
+    <section className="mt-6 rounded-2xl border border-violet-200 bg-violet-50/40 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-[0.16em] text-violet-700">Import from PDF</p>
+          <p className="mt-1 text-sm text-slate-600">Upload a PDF of MCQs. The system extracts the text, detects every question and its options, and fills them in for review.</p>
+        </div>
+      </div>
+      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="space-y-3">
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-bold text-slate-600">PDF document</span>
+            <input
+              type="file"
+              accept=".pdf,application/pdf"
+              onChange={(event) => { setFile(event.currentTarget.files?.[0] || null); setImported(null); }}
+              className="block min-h-11 w-full text-xs text-slate-500 file:mr-3 file:min-h-10 file:rounded-lg file:border-0 file:bg-violet-50 file:px-3 file:py-2 file:text-xs file:font-bold file:text-violet-700"
+            />
+            {file && <p className="mt-1 text-[11px] text-slate-500">Selected: {file.name}</p>}
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={analyze} disabled={busy} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50">
+              {busy ? <LoaderCircle size={16} className="animate-spin" /> : <FileText size={16} />}
+              {busy ? "Analyzing…" : "Analyze PDF"}
+            </button>
+            {imported && <button type="button" onClick={addToTest} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-2.5 text-sm font-bold text-emerald-700">Add to test</button>}
+          </div>
+        </div>
+        <div>
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-bold text-slate-600">Add imported questions to</span>
+            <select value={targetTestId} onChange={(event) => setTargetTestId(event.currentTarget.value)} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm">
+              <option value="">Select a test…</option>
+              {tests.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+            </select>
+          </label>
+          {imported && (
+            <div className="mt-3 max-h-72 space-y-2 overflow-auto rounded-xl border border-slate-200 bg-white/70 p-3">
+              {imported.map((q, i) => (
+                <div key={i} className="rounded-lg bg-slate-50/80 p-2.5">
+                  <p className="text-xs font-bold text-slate-700">{i + 1}. {q.question}</p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {q.question_type === "true_false" ? "True / False" : (q.options || []).join(" · ")}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
 }
 
 function QuestionEditor({ moduleId, test, setTest, onMessage }) {
@@ -343,6 +461,8 @@ export default function TrainingEditor({ identifier }) {
         {newTest.placement_type === "resource" && <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Choose the video or PDF this test appears after</span><select value={newTest.resource_id} onChange={(event) => setNewTest((current) => ({ ...current, resource_id: event.currentTarget.value }))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="">Select a resource...</option>{resources.filter((r) => r.type !== "image").map((r) => <option key={r.id} value={r.id}>{r.title} ({r.type})</option>)}</select></label>}
         <div className="mt-auto flex flex-wrap gap-2"><button type="submit" disabled={testBusy} className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50"><Plus size={16} /> Create test</button><button type="button" onClick={generateTest} disabled={testBusy} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-5 py-2.5 text-sm font-bold text-violet-700 disabled:opacity-50" title="Auto-generate questions from this module's content (needs an AI API key on the backend)"><Sparkles size={16} /> Generate with AI</button></div>
       </form>
+      <ImportPdfPanel moduleId={module.id} tests={tests} setTests={setTests} onMessage={showMessage} />
+
       {tests.length === 0 && <div className="mt-4 rounded-2xl border border-dashed border-slate-300 bg-white/60 px-5 py-8 text-center text-sm text-slate-500">No tests yet. Create one above.</div>}
       {tests.map((test) => <div key={test.id} className="mt-6 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h4 className="font-extrabold text-slate-900">{test.title}</h4><span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-3 py-1 text-[11px] font-bold text-blue-700">{test.placement_type === "module" ? "After this module" : test.placement_type === "final" ? "After all modules" : "After a resource"}</span></div>

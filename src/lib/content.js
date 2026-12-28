@@ -383,6 +383,17 @@ export async function syncUserRoles(userId, roleIds) {
 
 // ---- AI test generation (#2) ----
 
+export async function importPdfQuestions(moduleId, file) {
+  if (!file) throw new Error("Choose a PDF file to import.");
+  const form = new FormData();
+  form.append("file", file, file.name);
+  const response = await apiRequest(`admin/training-modules/${moduleId}/test/import-pdf`, {
+    method: "POST",
+    body: form,
+  });
+  return response;
+}
+
 export async function generateAdminTrainingTest(moduleId, data) {
   const response = await apiRequest(`admin/training-modules/${moduleId}/test/generate`, { method: "POST", body: data });
   return response.test;

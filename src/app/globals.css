@@ -1,11 +1,36 @@
 @import "tailwindcss";
 
+/* Class-based dark mode: toggled by adding `.dark` to <html>. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
   color-scheme: light;
   --zd-ink: #10233f;
   --zd-muted: #63748b;
   --zd-blue: #1768d2;
   --zd-cyan: #20b5cc;
+  --zd-bg: #f7faff;
+  --zd-surface: #ffffff;
+  --zd-surface-soft: #f1f6fc;
+  --zd-border: #e2e8f0;
+  --zd-text: #10233f;
+  --zd-text-muted: #63748b;
+  --zd-nav-bg: rgba(255, 255, 255, 0.75);
+}
+
+.dark {
+  color-scheme: dark;
+  --zd-ink: #e8eef7;
+  --zd-muted: #93a3b8;
+  --zd-blue: #5b9dff;
+  --zd-cyan: #35c8e0;
+  --zd-bg: #0b1220;
+  --zd-surface: #131c2e;
+  --zd-surface-soft: #1c2740;
+  --zd-border: #283449;
+  --zd-text: #e8eef7;
+  --zd-text-muted: #93a3b8;
+  --zd-nav-bg: rgba(19, 28, 46, 0.78);
 }
 
 * {
@@ -19,12 +44,20 @@ html {
 body {
   min-height: 100vh;
   margin: 0;
-  color: var(--zd-ink);
+  color: var(--zd-text);
   background:
     radial-gradient(circle at 5% 0%, rgba(219, 239, 255, 0.82), transparent 30rem),
     radial-gradient(circle at 100% 20%, rgba(220, 250, 248, 0.65), transparent 27rem),
-    #f7faff;
+    var(--zd-bg);
   font-family: Arial, Helvetica, sans-serif;
+  transition: background-color 200ms ease, color 200ms ease;
+}
+
+.dark body {
+  background:
+    radial-gradient(circle at 5% 0%, rgba(30, 58, 95, 0.55), transparent 30rem),
+    radial-gradient(circle at 100% 20%, rgba(20, 60, 70, 0.45), transparent 27rem),
+    var(--zd-bg);
 }
 
 button,
@@ -47,6 +80,11 @@ summary:focus-visible {
 ::selection {
   color: #073b68;
   background: #bdeeff;
+}
+
+.dark ::selection {
+  color: #e8eef7;
+  background: #2a4a6b;
 }
 
 details > summary {
