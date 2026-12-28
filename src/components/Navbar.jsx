@@ -73,7 +73,7 @@ export default function Navbar() {
     <header className="sticky top-0 z-50 border-b border-slate-200/70 bg-white/75 shadow-sm shadow-slate-900/5 backdrop-blur-xl dark:border-slate-700/60 dark:bg-slate-900/70">
       <nav className="mx-auto flex min-h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8" aria-label="Main navigation">
         <Link href="/" className="flex shrink-0 items-center gap-2.5" onClick={() => setIsOpen(false)}>
-          <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-700 to-cyan-500 text-lg font-black text-white shadow-md shadow-blue-700/20">ZD</span>
+          <img src="/logo.jpg" alt="Zameen Dost logo" className="h-10 w-auto max-w-[140px] object-contain" />
           <span className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-slate-100">Zameen <span className="text-blue-700 dark:text-blue-400">Dost</span></span>
         </Link>
 
@@ -88,6 +88,7 @@ export default function Navbar() {
             onClick={toggleTheme}
             aria-label={isDark ? "Switch to light theme" : "Switch to dark theme"}
             title={isDark ? "Light theme" : "Dark theme"}
+            suppressHydrationWarning
             className="ml-1 flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white/80 text-slate-700 transition hover:border-blue-200 hover:text-blue-700 dark:border-slate-600 dark:bg-slate-800/80 dark:text-slate-200"
           >
             {isDark ? <Sun size={18} /> : <Moon size={18} />}

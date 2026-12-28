@@ -4,6 +4,11 @@ import { useState } from "react";
 import AuthGuard from "@/components/AuthGuard";
 import AdminNav from "@/components/AdminNav";
 
+// Admin pages depend on client-side auth state and the theme. Render them on
+// demand (never statically prerender) to avoid hydration mismatches (React
+// error #418) caused by server/client state differences.
+export const dynamic = "force-dynamic";
+
 export default function AdminLayout({ children }) {
   const [collapsed, setCollapsed] = useState(false);
 

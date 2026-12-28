@@ -15,7 +15,7 @@ const themeScript = `(function(){try{var t=localStorage.getItem('zd_theme');if(t
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>

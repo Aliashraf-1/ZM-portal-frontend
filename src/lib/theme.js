@@ -6,6 +6,14 @@ const THEME_KEY = "zd_theme";
 
 function getInitialTheme() {
   if (typeof window === "undefined") return "light";
+  // The inline script in layout.jsx has already applied .dark to <html> before
+  // React hydrates. Read from the DOM so the first client render matches what the
+  // server rendered (avoiding a hydration mismatch / React error #418).
+  try {
+    if (document.documentElement.classList.contains("dark")) return "dark";
+  } catch {
+    // ignore
+  }
   try {
     const stored = window.localStorage.getItem(THEME_KEY);
     if (stored === "light" || stored === "dark") return stored;
