@@ -110,11 +110,11 @@ test('an unreadable PDF shows an actionable error and retry renders a recovered 
   await mockPortal(page);
   await page.route('**/storage/test-reading.pdf', (route) => route.fulfill({ contentType: 'application/pdf', body: invalid ? Buffer.from('not a PDF') : createPdf() }));
   await page.goto('/training/pdf-check');
-  await expect(page.getByRole('alert')).toContainText('not a readable PDF');
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('not a readable PDF');
   invalid = false;
   await page.getByRole('button', { name: 'Retry PDF', exact: true }).click();
   await expectRenderedPage(page, 1);
-  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
 });
 
 test('locked PDFs are not fetched and render when the same resource unlocks', async ({ page }) => {
@@ -258,10 +258,10 @@ test('role creation remains visible when the independent module lookup fails', a
     return false;
   } });
   await page.goto('/admin/roles');
-  await expect(page.getByRole('alert')).toContainText('Training sections are temporarily unavailable');
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('Training sections are temporarily unavailable');
   await page.getByLabel('New role name', { exact: true }).fill('Calling Agent');
   await page.getByRole('button', { name: 'Create role', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Calling Agent', exact: true })).toBeVisible();
-  await expect(page.getByRole('alert')).toContainText('Training sections are temporarily unavailable');
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('Training sections are temporarily unavailable');
   expect(creations).toBe(1);
 });

@@ -64,7 +64,7 @@ test('AI generation sends selected PDF/video sources and captions, then supports
   await page.getByRole('checkbox', { name: /Site visit video/ }).check();
   await page.getByLabel('Number of AI questions', { exact: true }).fill('1');
   await generate.click();
-  await expect(page.getByRole('alert')).toContainText('Add the actual transcript or captions');
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('Add the actual transcript or captions');
   expect(state.requests).toHaveLength(0);
 
   const captions = '1\n00:00:01,000 --> 00:00:10,000\nA buyer must verify land ownership before making a payment. Every site visit must be recorded.\n';
@@ -99,7 +99,7 @@ test('a failed AI request shows its error, keeps existing tests and retains sele
   } });
   await page.getByRole('checkbox', { name: /Ownership SOP/ }).check();
   await page.getByRole('button', { name: 'Generate from PDFs / videos', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('No test was created');
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('No test was created');
   await expect(page.getByRole('heading', { name: 'Existing manual test', exact: true })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: /Ownership SOP/ })).toBeChecked();
   await expect(page.getByText('Draft', { exact: true })).toHaveCount(0);
