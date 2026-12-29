@@ -37,6 +37,8 @@ export async function apiRequest(path, options = {}) {
     body,
     auth = true,
     headers: extraHeaders = {},
+    timeoutMs = 30000,
+    signal,
     ...fetchOptions
   } = options;
   const headers = { Accept: "application/json", ...extraHeaders };
@@ -49,7 +51,18 @@ export async function apiRequest(path, options = {}) {
     requestBody = JSON.stringify(body);
   }
 
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal?.reason);
+  if (signal?.aborted) abort();
+  else signal?.addEventListener("abort", abort, { once: true });
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
   let response;
+  let raw;
   try {
     response = await fetch(`${API_ROOT}/${String(path).replace(/^\/+/, "")}`, {
       method,
@@ -58,23 +71,45 @@ export async function apiRequest(path, options = {}) {
       credentials: "same-origin",
       cache: "no-store",
       ...fetchOptions,
+      signal: controller.signal,
     });
-  } catch {
-    const error = new Error("The Laravel API could not be reached. Start the backend and check LARAVEL_API_ORIGIN.");
+    raw = await response.text();
+  } catch (cause) {
+    if (signal?.aborted) throw cause;
+    const error = new Error(timedOut
+      ? "The request took too long. Please check your connection and try again."
+      : "The service could not be reached. Please check your connection and try again.");
     error.status = 0;
     throw error;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", abort);
   }
 
-  const raw = await response.text();
   let payload = null;
   if (raw) {
-    try { payload = JSON.parse(raw); } catch { payload = { message: raw }; }
+    try { payload = JSON.parse(raw); } catch { /* Never show a proxy's HTML error page as a form message. */ }
   }
   if (!response.ok) {
-    const validationMessage = payload?.errors ? Object.values(payload.errors).flat()[0] : null;
-    const error = new Error(validationMessage || payload?.message || `Request failed (${response.status}).`);
+    const validationMessage = payload?.errors && typeof payload.errors === "object"
+      ? Object.values(payload.errors).flat().find((value) => typeof value === "string")
+      : null;
+    const message = typeof payload?.message === "string" ? payload.message : null;
+    const fallback = response.status === 401
+      ? "Your session has expired. Please sign in again."
+      : response.status === 413
+        ? "This file is larger than the server allows. Please use a smaller file."
+        : response.status >= 500
+          ? "The service is temporarily unavailable. Please try again shortly."
+          : `The request could not be completed (${response.status}).`;
+    const error = new Error(validationMessage || message || fallback);
     error.status = response.status;
     error.payload = payload;
+    throw error;
+  }
+  if (response.status !== 204 && (payload === null || typeof payload !== "object")) {
+    const error = new Error("The service returned an unexpected response. Please try again shortly.");
+    error.status = 502;
     throw error;
   }
   return payload;

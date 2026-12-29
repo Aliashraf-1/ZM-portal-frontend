@@ -5,10 +5,10 @@ import { useCallback, useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, CheckCircle2, Clock3, FileText, Image as ImageIcon, LoaderCircle, Play, Plus, Save, Sparkles, Trash2, Upload, X } from "lucide-react";
 import {
   createAdminTrainingTest, createTrainingQuestion, createTrainingResource, createTrainingSection,
-  deleteAdminTrainingTest, deleteAdminTrainingTestById, deleteTrainingQuestion, deleteTrainingResource, deleteTrainingSection,
+  deleteAdminTrainingTestById, deleteTrainingQuestion, deleteTrainingResource, deleteTrainingSection,
   generateAdminTrainingTest, getAdminModule, getAdminTrainingTest, getTrainingResources, importPdfQuestions,
   reorderTrainingQuestions,
-  reorderTrainingResources, reorderTrainingSections, updateAdminTrainingTest, updateAdminTrainingTestById, updateTrainingModule,
+  reorderTrainingResources, reorderTrainingSections, updateAdminTrainingTestById, updateTrainingModule,
   updateTrainingQuestion, updateTrainingResource, updateTrainingSection, uploadTrainingResource,
 } from "@/lib/content";
 import { courseIconOptions, CourseIcon } from "@/lib/icons";
@@ -24,10 +24,71 @@ function updateFromEvent(event, setter, key, transform = (value) => value) {
 
 function niceType(value) { return String(value || "").replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()); }
 function fileSize(bytes) { if (!bytes) return "0 B"; const units = ["B", "KB", "MB", "GB"]; const rank = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024))); return `${(bytes / (1024 ** rank)).toFixed(rank ? 1 : 0)} ${units[rank]}`; }
+function isUnsavedQuestion(question) { return String(question.id).startsWith("import-"); }
 
 function StatusMessage({ message, error = false }) {
   if (!message) return null;
   return <p className={`rounded-xl border px-4 py-3 text-sm ${error ? "border-rose-200 bg-rose-50 text-rose-700" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`} role={error ? "alert" : "status"}>{!error && <CheckCircle2 size={15} className="mr-1.5 inline" />}{message}</p>;
+}
+
+function GenerationSources({ resources, value, onChange, disabled, onMessage }) {
+  const sources = resources.filter((resource) => ["pdf", "video"].includes(resource.type));
+
+  function toggle(resourceId, checked) {
+    onChange((current) => ({
+      ...current,
+      sourceIds: checked ? [...current.sourceIds, resourceId] : current.sourceIds.filter((id) => id !== resourceId),
+    }));
+  }
+
+  function setTranscript(resourceId, text) {
+    onChange((current) => ({ ...current, transcripts: { ...current.transcripts, [resourceId]: text } }));
+  }
+
+  async function readTranscript(event, resourceId) {
+    const file = event.currentTarget.files?.[0];
+    if (!file) return;
+    if (!/\.(txt|vtt|srt)$/i.test(file.name) || file.size > 240000) {
+      onMessage("Choose a UTF-8 .txt, .vtt, or .srt transcript up to 240 KB.", true);
+      return;
+    }
+    try {
+      const text = await file.text();
+      if (text.includes("\uFFFD") || text.length > 60000) {
+        onMessage("Use a UTF-8 transcript with no more than 60,000 characters.", true);
+        return;
+      }
+      setTranscript(resourceId, text);
+      onMessage("Transcript loaded for this generation. Review the selected sources before generating.");
+    } catch {
+      onMessage("The transcript could not be read. Try another text or caption file.", true);
+    }
+  }
+
+  return <fieldset disabled={disabled} className="space-y-4 rounded-xl border border-violet-200 bg-violet-50/60 p-4 sm:col-span-2">
+    <legend className="px-1 text-sm font-extrabold text-violet-900">AI source material</legend>
+    <p className="text-xs leading-5 text-slate-600">Select up to 10 PDFs or videos. Uploaded PDFs are read automatically. For each video, paste its transcript or upload a caption file. The generated test is saved as a draft for your review.</p>
+    {sources.length === 0 ? <p className="text-sm text-slate-500">Add a PDF or video in Resources before generating a test.</p> : <div className="space-y-3">
+      {sources.map((resource) => {
+        const selected = value.sourceIds.includes(resource.id);
+        const needsPdfUpload = resource.type === "pdf" && !resource.file_path;
+        return <div key={resource.id} className="rounded-lg border border-violet-100 bg-white p-3">
+          <label className="flex cursor-pointer items-start gap-3 text-sm text-slate-700">
+            <input type="checkbox" checked={selected} disabled={needsPdfUpload || (!selected && value.sourceIds.length >= 10)} onChange={(event) => toggle(resource.id, event.currentTarget.checked)} className="mt-0.5 h-4 w-4 accent-violet-700" />
+            <span><strong>{resource.title}</strong><span className="ml-1 text-xs text-slate-500">({niceType(resource.type)})</span>{needsPdfUpload && <span className="mt-1 block text-xs text-amber-800">Upload this PDF in Resources to use its content for generation.</span>}</span>
+          </label>
+          {selected && resource.type === "video" && <div className="mt-3 space-y-2">
+            <label className="block"><span className="mb-1 block text-xs font-bold text-slate-600">Transcript for {resource.title}</span><textarea rows={5} maxLength={60000} value={value.transcripts[resource.id] || ""} onChange={(event) => setTranscript(resource.id, event.currentTarget.value)} placeholder="Paste the actual spoken content or captions for this video..." className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm leading-6" /></label>
+            <label className="block"><span className="mb-1 block text-xs text-slate-500">Or upload its transcript / captions (.txt, .vtt, .srt)</span><input type="file" accept=".txt,.vtt,.srt,text/plain,text/vtt" onChange={(event) => readTranscript(event, resource.id)} className="block w-full text-xs text-slate-500 file:mr-2 file:rounded-lg file:border-0 file:bg-violet-50 file:px-3 file:py-2 file:text-violet-700" /></label>
+          </div>}
+        </div>;
+      })}
+    </div>}
+    <div className="grid gap-3 sm:grid-cols-2">
+      <label className="block"><span className="mb-1 block text-xs font-bold text-slate-600">Number of AI questions</span><input type="number" min="1" max="20" value={value.count} onChange={(event) => updateFromEvent(event, onChange, "count")} className="min-h-10 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" /></label>
+      <label className="block"><span className="mb-1 block text-xs font-bold text-slate-600">AI question type</span><select value={value.questionType} onChange={(event) => updateFromEvent(event, onChange, "questionType")} className="min-h-10 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="multiple_choice">Multiple choice</option><option value="true_false">True / false</option></select></label>
+    </div>
+  </fieldset>;
 }
 
 function SectionEditor({ moduleId, sections, setSections, onMessage }) {
@@ -217,7 +278,7 @@ function ImportPdfPanel({ moduleId, tests, setTests, onMessage }) {
     setTests((current) => current.map((t) => t.id === testId
       ? { ...t, questions: [...(t.questions || []), ...newQuestions] }
       : t));
-    onMessage(`${newQuestions.length} question(s) added to “${target.title}”. Save the test to keep them.`);
+    onMessage(`${newQuestions.length} unsaved question(s) added to “${target.title}”. Review the answers and click Save question on each item to keep it.`);
     setImported(null);
     setFile(null);
   }
@@ -289,7 +350,7 @@ function QuestionEditor({ moduleId, test, setTest, onMessage }) {
   async function addQuestion() {
     setBusy(true); onMessage("");
     try {
-      const question = await createTrainingQuestion(moduleId, { question: "New question", question_type: "multiple_choice", options: ["Option 1", "Option 2"], correct_answer: "Option 1", points: 1 });
+      const question = await createTrainingQuestion(moduleId, { test_id: test.id, question: "New question", question_type: "multiple_choice", options: ["Option 1", "Option 2"], correct_answer: "Option 1", points: 1 });
       setTest((current) => ({ ...current, questions: [...(current.questions || []), question] }));
       onMessage("Question added. Edit it and save your changes.");
     } catch (error) { onMessage(error.message || "Could not add a question.", true); }
@@ -300,8 +361,10 @@ function QuestionEditor({ moduleId, test, setTest, onMessage }) {
     setSavingId(question.id); onMessage("");
     const payload = { question: question.question, question_type: question.question_type, options: question.question_type === "multiple_choice" ? question.options : undefined, correct_answer: question.correct_answer, points: Number(question.points) || 1, sort_order: question.sort_order };
     try {
-      const saved = await updateTrainingQuestion(question.id, payload);
-      setTest((current) => ({ ...current, questions: current.questions.map((item) => item.id === saved.id ? saved : item) }));
+      const saved = isUnsavedQuestion(question)
+        ? await createTrainingQuestion(moduleId, { ...payload, test_id: test.id })
+        : await updateTrainingQuestion(question.id, payload);
+      setTest((current) => ({ ...current, questions: current.questions.map((item) => item.id === question.id ? saved : item) }));
       onMessage("Question saved.");
     } catch (error) { onMessage(error.message || "Could not save this question.", true); }
     finally { setSavingId(null); }
@@ -309,6 +372,11 @@ function QuestionEditor({ moduleId, test, setTest, onMessage }) {
 
   async function removeQuestion(question) {
     if (!window.confirm("Delete this question?")) return;
+    if (isUnsavedQuestion(question)) {
+      setTest((current) => ({ ...current, questions: current.questions.filter((item) => item.id !== question.id) }));
+      onMessage("Unsaved question removed.");
+      return;
+    }
     setBusy(true); onMessage("");
     try { await deleteTrainingQuestion(question.id); setTest((current) => ({ ...current, questions: current.questions.filter((item) => item.id !== question.id) })); onMessage("Question deleted."); }
     catch (error) { onMessage(error.message || "Could not delete this question.", true); }
@@ -316,6 +384,10 @@ function QuestionEditor({ moduleId, test, setTest, onMessage }) {
   }
 
   async function move(index, direction) {
+    if (questions.some(isUnsavedQuestion)) {
+      onMessage("Save the imported questions before changing their order.", true);
+      return;
+    }
     const next = [...questions]; const target = index + direction;
     if (target < 0 || target >= next.length) return;
     [next[index], next[target]] = [next[target], next[index]];
@@ -325,7 +397,7 @@ function QuestionEditor({ moduleId, test, setTest, onMessage }) {
     finally { setBusy(false); }
   }
 
-  return <div className="mt-5 space-y-4">{questions.map((question, index) => <fieldset key={question.id} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5"><legend className="sr-only">Question {index + 1}</legend><div className="flex flex-col gap-3 sm:flex-row sm:items-center"><p className="flex-1 text-xs font-bold uppercase tracking-wide text-slate-400">Question {index + 1}</p><div className="flex items-center gap-1"><button type="button" onClick={() => move(index, -1)} disabled={busy || index === 0} aria-label={`Move question ${index + 1} up`} className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-white disabled:opacity-30"><ArrowUp size={16} /></button><button type="button" onClick={() => move(index, 1)} disabled={busy || index === questions.length - 1} aria-label={`Move question ${index + 1} down`} className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-white disabled:opacity-30"><ArrowDown size={16} /></button><button type="button" onClick={() => removeQuestion(question)} disabled={busy} aria-label={`Delete question ${index + 1}`} className="flex h-10 w-10 items-center justify-center rounded-xl text-rose-500 hover:bg-rose-50 disabled:opacity-30"><Trash2 size={16} /></button></div></div><label className="mt-3 block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Question text</span><textarea rows={2} maxLength={2000} value={question.question || ""} onChange={(event) => patch(question.id, "question", event.currentTarget.value)} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm leading-6" /></label><div className="mt-3 grid gap-3 sm:grid-cols-[1fr_180px]"><label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Question type</span><select value={question.question_type} onChange={(event) => { const type = event.currentTarget.value; const defaults = type === "true_false" ? { options: ["True", "False"], correct_answer: "True" } : type === "short_answer" ? { options: null, correct_answer: "" } : { options: ["Option 1", "Option 2"], correct_answer: "Option 1" }; setTest((current) => ({ ...current, questions: current.questions.map((item) => item.id === question.id ? { ...item, question_type: type, ...defaults } : item) })); }} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm">{QUESTION_TYPES.map((type) => <option key={type} value={type}>{niceType(type)}</option>)}</select></label><label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Points</span><input type="number" min="1" max="100" value={question.points || 1} onChange={(event) => patch(question.id, "points", Number(event.currentTarget.value) || 1)} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" /></label></div>{question.question_type === "multiple_choice" && <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3"><div className="flex items-center justify-between gap-2"><p className="text-xs font-bold text-slate-600">Options</p><button type="button" onClick={() => patch(question.id, "options", [...(question.options || []), `Option ${(question.options || []).length + 1}`])} disabled={(question.options || []).length >= 10} className="min-h-9 rounded-lg bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 disabled:opacity-40">Add option</button></div><div className="mt-2 space-y-2">{(question.options || []).map((option, optionIndex) => <div key={`${question.id}-${optionIndex}`} className="flex items-center gap-2"><input value={option} onChange={(event) => { const value = event.currentTarget.value; const next = [...question.options]; next[optionIndex] = value; patch(question.id, "options", next); }} className="min-h-10 min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm" /><button type="button" onClick={() => patch(question.id, "options", question.options.filter((_, i) => i !== optionIndex))} disabled={question.options.length <= 2} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50 disabled:opacity-30" aria-label={`Remove option ${optionIndex + 1}`}><X size={15} /></button></div>)}</div><label className="mt-3 block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Correct option</span><select value={question.correct_answer || ""} onChange={(event) => patch(question.id, "correct_answer", event.currentTarget.value)} className="min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm">{(question.options || []).map((option, i) => <option key={`${i}-${option}`} value={option}>{option || `Option ${i + 1}`}</option>)}</select></label></div>}{question.question_type === "true_false" && <label className="mt-3 block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Correct answer</span><select value={question.correct_answer || "True"} onChange={(event) => patch(question.id, "correct_answer", event.currentTarget.value)} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option>True</option><option>False</option></select></label>}{question.question_type === "short_answer" && <label className="mt-3 block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Expected answer</span><input value={question.correct_answer || ""} onChange={(event) => patch(question.id, "correct_answer", event.currentTarget.value)} maxLength={2000} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" /></label>}<div className="mt-3 flex justify-end"><button type="button" onClick={() => saveQuestion(question)} disabled={savingId === question.id || busy} className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-blue-50 px-4 py-2 text-xs font-bold text-blue-700 disabled:opacity-50">{savingId === question.id ? <LoaderCircle size={14} className="animate-spin" /> : <Save size={14} />} Save question</button></div></fieldset>)}<button type="button" onClick={addQuestion} disabled={busy} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-bold text-blue-700 disabled:opacity-50"><Plus size={16} /> Add question</button></div>;
+  return <div className="mt-5 space-y-4">{questions.map((question, index) => <fieldset key={question.id} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5"><legend className="sr-only">Question {index + 1}</legend><div className="flex flex-col gap-3 sm:flex-row sm:items-center"><p className="flex-1 text-xs font-bold uppercase tracking-wide text-slate-400">Question {index + 1}{isUnsavedQuestion(question) && <span className="ml-2 text-amber-700">Unsaved import</span>}</p><div className="flex items-center gap-1"><button type="button" onClick={() => move(index, -1)} disabled={busy || index === 0} aria-label={`Move question ${index + 1} up`} className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-white disabled:opacity-30"><ArrowUp size={16} /></button><button type="button" onClick={() => move(index, 1)} disabled={busy || index === questions.length - 1} aria-label={`Move question ${index + 1} down`} className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-white disabled:opacity-30"><ArrowDown size={16} /></button><button type="button" onClick={() => removeQuestion(question)} disabled={busy} aria-label={`Delete question ${index + 1}`} className="flex h-10 w-10 items-center justify-center rounded-xl text-rose-500 hover:bg-rose-50 disabled:opacity-30"><Trash2 size={16} /></button></div></div><label className="mt-3 block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Question text</span><textarea rows={2} maxLength={2000} value={question.question || ""} onChange={(event) => patch(question.id, "question", event.currentTarget.value)} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm leading-6" /></label><div className="mt-3 grid gap-3 sm:grid-cols-[1fr_180px]"><label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Question type</span><select value={question.question_type} onChange={(event) => { const type = event.currentTarget.value; const defaults = type === "true_false" ? { options: ["True", "False"], correct_answer: "True" } : type === "short_answer" ? { options: null, correct_answer: "" } : { options: ["Option 1", "Option 2"], correct_answer: "Option 1" }; setTest((current) => ({ ...current, questions: current.questions.map((item) => item.id === question.id ? { ...item, question_type: type, ...defaults } : item) })); }} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm">{QUESTION_TYPES.map((type) => <option key={type} value={type}>{niceType(type)}</option>)}</select></label><label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Points</span><input type="number" min="1" max="100" value={question.points || 1} onChange={(event) => patch(question.id, "points", Number(event.currentTarget.value) || 1)} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" /></label></div>{question.question_type === "multiple_choice" && <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3"><div className="flex items-center justify-between gap-2"><p className="text-xs font-bold text-slate-600">Options</p><button type="button" onClick={() => patch(question.id, "options", [...(question.options || []), `Option ${(question.options || []).length + 1}`])} disabled={(question.options || []).length >= 10} className="min-h-9 rounded-lg bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 disabled:opacity-40">Add option</button></div><div className="mt-2 space-y-2">{(question.options || []).map((option, optionIndex) => <div key={`${question.id}-${optionIndex}`} className="flex items-center gap-2"><input value={option} onChange={(event) => { const value = event.currentTarget.value; const next = [...question.options]; next[optionIndex] = value; patch(question.id, "options", next); }} className="min-h-10 min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm" /><button type="button" onClick={() => patch(question.id, "options", question.options.filter((_, i) => i !== optionIndex))} disabled={question.options.length <= 2} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50 disabled:opacity-30" aria-label={`Remove option ${optionIndex + 1}`}><X size={15} /></button></div>)}</div><label className="mt-3 block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Correct option</span><select value={question.correct_answer || ""} onChange={(event) => patch(question.id, "correct_answer", event.currentTarget.value)} className="min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="">Choose the correct option...</option>{(question.options || []).map((option, i) => <option key={`${i}-${option}`} value={option}>{option || `Option ${i + 1}`}</option>)}</select></label></div>}{question.question_type === "true_false" && <label className="mt-3 block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Correct answer</span><select value={question.correct_answer || ""} onChange={(event) => patch(question.id, "correct_answer", event.currentTarget.value)} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="">Choose the correct answer...</option><option>True</option><option>False</option></select></label>}{question.question_type === "short_answer" && <label className="mt-3 block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Expected answer</span><input value={question.correct_answer || ""} onChange={(event) => patch(question.id, "correct_answer", event.currentTarget.value)} maxLength={2000} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" /></label>}<div className="mt-3 flex justify-end"><button type="button" onClick={() => saveQuestion(question)} disabled={savingId === question.id || busy} className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-blue-50 px-4 py-2 text-xs font-bold text-blue-700 disabled:opacity-50">{savingId === question.id ? <LoaderCircle size={14} className="animate-spin" /> : <Save size={14} />} Save question</button></div></fieldset>)}<button type="button" onClick={addQuestion} disabled={busy} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-bold text-blue-700 disabled:opacity-50"><Plus size={16} /> Add question</button></div>;
 }
 
 export default function TrainingEditor({ identifier }) {
@@ -340,7 +412,7 @@ export default function TrainingEditor({ identifier }) {
   const [noticeError, setNoticeError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testBusy, setTestBusy] = useState(false);
-  const [editingTestId, setEditingTestId] = useState(null);
+  const [generation, setGeneration] = useState({ sourceIds: [], transcripts: {}, count: 5, questionType: "multiple_choice" });
   const [newTest, setNewTest] = useState({ title: "", description: "", pass_percentage: 70, placement_type: "module", resource_id: "", answer_lock_mode: "changeable" });
 
   const showMessage = useCallback((message, isError = false) => { setNotice(message); setNoticeError(isError); }, []);
@@ -372,22 +444,27 @@ export default function TrainingEditor({ identifier }) {
     finally { setSaving(false); }
   }
 
-  async function saveTest(event) {
+  function patchTest(id, key, value) {
+    setTests((current) => current.map((test) => test.id === id ? { ...test, [key]: value } : test));
+  }
+
+  async function saveTest(event, testId) {
     event.preventDefault();
-    const editing = tests.find((t) => t.id === editingTestId);
+    const editing = tests.find((t) => t.id === testId);
     if (!editing) return;
     setTestBusy(true); showMessage("");
     try {
-      const payload = { title: editing.title, description: editing.description, pass_percentage: Number(editing.pass_percentage) || 70 };
+      const payload = { title: editing.title, description: editing.description, pass_percentage: Number(editing.pass_percentage) || 70, is_published: editing.is_published !== false };
+      if (payload.is_published && (editing.questions || []).some(isUnsavedQuestion)) {
+        throw new Error("Save or remove each imported question before publishing this test.");
+      }
       if (editing.answer_lock_mode) payload.answer_lock_mode = editing.answer_lock_mode;
       if (editing.placement_type) payload.placement_type = editing.placement_type;
       if (editing.placement_type === "resource") payload.resource_id = editing.resource_id ? Number(editing.resource_id) : null;
       if (editing.placement_type !== "resource") payload.resource_id = null;
-      const saved = editing.placement_type === "module"
-        ? await updateAdminTrainingTest(module.id, payload)
-        : await updateAdminTrainingTestById(editing.id, payload);
-      setTests((current) => current.map((t) => t.id === saved.id ? saved : t));
-      showMessage("Test settings saved.");
+      const saved = await updateAdminTrainingTestById(editing.id, payload);
+      setTests((current) => current.map((t) => t.id === saved.id ? { ...saved, questions: [...(saved.questions || []), ...(t.questions || []).filter(isUnsavedQuestion)] } : t));
+      showMessage(payload.is_published ? "Test settings saved and published to learners." : "Draft settings saved. Review the questions before publishing.");
     } catch (requestError) { showMessage(requestError.message || "Could not save test settings.", true); }
     finally { setTestBusy(false); }
   }
@@ -408,21 +485,39 @@ export default function TrainingEditor({ identifier }) {
 
   async function generateTest(event) {
     event.preventDefault();
+    if (testBusy) return;
+    const selectedSources = resources.filter((resource) => generation.sourceIds.includes(resource.id));
+    const questionCount = Number(generation.count);
+    if (selectedSources.length === 0 || selectedSources.length !== generation.sourceIds.length) {
+      showMessage("Select at least one PDF or video from the AI source material list.", true);
+      return;
+    }
+    if (!Number.isInteger(questionCount) || questionCount < 1 || questionCount > 20) {
+      showMessage("Choose between 1 and 20 questions.", true);
+      return;
+    }
+    const videos = selectedSources.filter((resource) => resource.type === "video");
+    if (videos.some((resource) => !generation.transcripts[resource.id]?.trim())) {
+      showMessage("Add the actual transcript or captions for every selected video.", true);
+      return;
+    }
     setTestBusy(true); showMessage("");
     try {
       const payload = {
         title: newTest.title || `${module.title} test`,
         placement_type: newTest.placement_type,
-        count: 5,
-        question_type: "multiple_choice",
+        source_resource_ids: generation.sourceIds,
+        video_transcripts: videos.map((resource) => ({ resource_id: resource.id, text: generation.transcripts[resource.id] })),
+        count: questionCount,
+        question_type: generation.questionType,
         pass_percentage: Number(newTest.pass_percentage) || 70,
+        answer_lock_mode: newTest.answer_lock_mode || "changeable",
       };
-      if (newTest.answer_lock_mode) payload.answer_lock_mode = newTest.answer_lock_mode;
       if (newTest.placement_type === "resource") payload.resource_id = newTest.resource_id ? Number(newTest.resource_id) : null;
       const created = await generateAdminTrainingTest(module.id, payload);
       setTests((current) => [...current, created]);
       setNewTest({ title: `${module.title} test`, description: "", pass_percentage: 70, placement_type: "module", resource_id: "", answer_lock_mode: "changeable" });
-      showMessage("Test generated from this module's content. Review the questions below.");
+      showMessage(`Created a draft with ${created.questions?.length || questionCount} questions from the selected PDFs/video transcripts. Review the answers, then publish the test.`);
     } catch (requestError) { showMessage(requestError.message || "Could not generate the test.", true); }
     finally { setTestBusy(false); }
   }
@@ -431,8 +526,7 @@ export default function TrainingEditor({ identifier }) {
     if (!window.confirm(`Delete “${testToRemove.title}” and every question in it?`)) return;
     setTestBusy(true); showMessage("");
     try {
-      if (testToRemove.placement_type === "module") await deleteAdminTrainingTest(module.id);
-      else await deleteAdminTrainingTestById(testToRemove.id);
+      await deleteAdminTrainingTestById(testToRemove.id);
       setTests((current) => current.filter((t) => t.id !== testToRemove.id));
       showMessage("Test deleted.");
     } catch (requestError) { showMessage(requestError.message || "Could not delete the test.", true); }
@@ -463,25 +557,26 @@ export default function TrainingEditor({ identifier }) {
       <form onSubmit={createTest} className="mt-5 grid gap-4 rounded-2xl border border-dashed border-blue-200 bg-blue-50/40 p-4 sm:grid-cols-2 sm:p-5">
         <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Test title</span><input required maxLength={255} value={newTest.title} onChange={(event) => updateFromEvent(event, setNewTest, "title")} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" /></label>
         <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Description (optional)</span><textarea rows={3} value={newTest.description} onChange={(event) => updateFromEvent(event, setNewTest, "description")} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm leading-6" /></label>
-        <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Placement</span><select value={newTest.placement_type} onChange={(event) => setNewTest((current) => ({ ...current, placement_type: event.currentTarget.value, resource_id: "" }))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="module">After this module</option><option value="final">After all modules</option><option value="resource">After a specific video / PDF</option></select></label>
+        <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Placement</span><select value={newTest.placement_type} onChange={(event) => { const placement = event.currentTarget.value; setNewTest((current) => ({ ...current, placement_type: placement, resource_id: "" })); }} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="module">After this module</option><option value="final">After all modules</option><option value="resource">After a specific video / PDF</option></select></label>
         <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Pass percentage</span><input type="number" required min="1" max="100" value={newTest.pass_percentage} onChange={(event) => updateFromEvent(event, setNewTest, "pass_percentage", (value) => Number(value) || 70)} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" /></label>
-        <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Answer selection</span><select value={newTest.answer_lock_mode || "changeable"} onChange={(event) => setNewTest((current) => ({ ...current, answer_lock_mode: event.currentTarget.value }))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="changeable">Changeable (until submit)</option><option value="lock">One-time selection (locked)</option></select></label>
-        {newTest.placement_type === "resource" && <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Choose the video or PDF this test appears after</span><select value={newTest.resource_id} onChange={(event) => setNewTest((current) => ({ ...current, resource_id: event.currentTarget.value }))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="">Select a resource...</option>{resources.filter((r) => r.type !== "image").map((r) => <option key={r.id} value={r.id}>{r.title} ({r.type})</option>)}</select></label>}
-        <div className="mt-auto flex flex-wrap gap-2"><button type="submit" disabled={testBusy} className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50"><Plus size={16} /> Create test</button><button type="button" onClick={generateTest} disabled={testBusy} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-5 py-2.5 text-sm font-bold text-violet-700 disabled:opacity-50" title="Auto-generate questions from this module's content (needs an AI API key on the backend)"><Sparkles size={16} /> Generate with AI</button></div>
+        <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Answer selection</span><select value={newTest.answer_lock_mode || "changeable"} onChange={(event) => updateFromEvent(event, setNewTest, "answer_lock_mode")} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="changeable">Changeable on each attempt</option><option value="lock">Locked after the first submitted attempt</option></select></label>
+        {newTest.placement_type === "resource" && <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Choose the video or PDF this test appears after</span><select value={newTest.resource_id} onChange={(event) => updateFromEvent(event, setNewTest, "resource_id")} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="">Select a resource...</option>{resources.filter((r) => r.type !== "image").map((r) => <option key={r.id} value={r.id}>{r.title} ({r.type})</option>)}</select></label>}
+        <GenerationSources resources={resources} value={generation} onChange={setGeneration} disabled={testBusy} onMessage={showMessage} />
+        <div className="mt-auto flex flex-wrap gap-2 sm:col-span-2"><button type="submit" disabled={testBusy} className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50"><Plus size={16} /> Create test</button><button type="button" onClick={generateTest} disabled={testBusy || generation.sourceIds.length === 0} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-5 py-2.5 text-sm font-bold text-violet-700 disabled:opacity-50" title="Generate questions from the selected PDFs and video transcripts">{testBusy ? <LoaderCircle size={16} className="animate-spin" /> : <Sparkles size={16} />} Generate from PDFs / videos</button></div>
       </form>
       <ImportPdfPanel moduleId={module.id} tests={tests} setTests={setTests} onMessage={showMessage} />
 
       {tests.length === 0 && <div className="mt-4 rounded-2xl border border-dashed border-slate-300 bg-white/60 px-5 py-8 text-center text-sm text-slate-500">No tests yet. Create one above.</div>}
       {tests.map((test) => <div key={test.id} className="mt-6 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h4 className="font-extrabold text-slate-900">{test.title}</h4><span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-3 py-1 text-[11px] font-bold text-blue-700">{test.placement_type === "module" ? "After this module" : test.placement_type === "final" ? "After all modules" : "After a resource"}</span></div>
-        <form onSubmit={saveTest} className="grid gap-4 sm:grid-cols-2" onChange={() => setEditingTestId(test.id)}>
-          <input type="hidden" value={editingTestId === test.id ? test.id : ""} readOnly />
-          <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Test title</span><input required maxLength={255} value={test.title} onChange={(event) => setTests((current) => current.map((t) => t.id === test.id ? { ...t, title: event.currentTarget.value } : t))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" /></label>
-          <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Description</span><textarea rows={3} value={test.description || ""} onChange={(event) => setTests((current) => current.map((t) => t.id === test.id ? { ...t, description: event.currentTarget.value } : t))} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm leading-6" /></label>
-          <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Placement</span><select value={test.placement_type} disabled={test.placement_type === "module"} onChange={(event) => setTests((current) => current.map((t) => t.id === test.id ? { ...t, placement_type: event.currentTarget.value, resource_id: event.currentTarget.value === "resource" ? (t.resource_id || "") : null } : t))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="module">After this module</option><option value="final">After all modules</option><option value="resource">After a specific video / PDF</option></select></label>
-          <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Pass percentage</span><input type="number" required min="1" max="100" value={test.pass_percentage} onChange={(event) => setTests((current) => current.map((t) => t.id === test.id ? { ...t, pass_percentage: Number(event.currentTarget.value) || 1 } : t))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" /></label>
-          <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Answer selection</span><select value={test.answer_lock_mode || "changeable"} onChange={(event) => setTests((current) => current.map((t) => t.id === test.id ? { ...t, answer_lock_mode: event.currentTarget.value } : t))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="changeable">Changeable (until submit)</option><option value="lock">One-time selection (locked)</option></select></label>
-          {test.placement_type === "resource" && <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Appears after</span><select value={test.resource_id || ""} onChange={(event) => setTests((current) => current.map((t) => t.id === test.id ? { ...t, resource_id: event.currentTarget.value ? Number(event.currentTarget.value) : null } : t))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="">Select a resource...</option>{resources.filter((r) => r.type !== "image").map((r) => <option key={r.id} value={r.id}>{r.title} ({r.type})</option>)}</select></label>}
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h4 className="font-extrabold text-slate-900">{test.title}{test.is_published === false && <span className="ml-2 rounded-full bg-amber-100 px-2 py-1 text-xs font-bold text-amber-800">Draft</span>}</h4><span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-3 py-1 text-[11px] font-bold text-blue-700">{test.placement_type === "module" ? "After this module" : test.placement_type === "final" ? "After all modules" : "After a resource"}</span></div>
+        <form onSubmit={(event) => saveTest(event, test.id)} className="grid gap-4 sm:grid-cols-2">
+          <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Test title</span><input required maxLength={255} value={test.title} onChange={(event) => patchTest(test.id, "title", event.currentTarget.value)} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" /></label>
+          <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Description</span><textarea rows={3} value={test.description || ""} onChange={(event) => patchTest(test.id, "description", event.currentTarget.value)} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm leading-6" /></label>
+          <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Placement</span><select value={test.placement_type} disabled={test.placement_type === "module"} onChange={(event) => { const placement = event.currentTarget.value; setTests((current) => current.map((t) => t.id === test.id ? { ...t, placement_type: placement, resource_id: placement === "resource" ? (t.resource_id || "") : null } : t)); }} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="module">After this module</option><option value="final">After all modules</option><option value="resource">After a specific video / PDF</option></select></label>
+          <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Pass percentage</span><input type="number" required min="1" max="100" value={test.pass_percentage} onChange={(event) => patchTest(test.id, "pass_percentage", Number(event.currentTarget.value) || 1)} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" /></label>
+          <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Answer selection</span><select value={test.answer_lock_mode || "changeable"} onChange={(event) => patchTest(test.id, "answer_lock_mode", event.currentTarget.value)} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="changeable">Changeable on each attempt</option><option value="lock">Locked after the first submitted attempt</option></select></label>
+          {test.placement_type === "resource" && <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Appears after</span><select value={test.resource_id || ""} onChange={(event) => patchTest(test.id, "resource_id", event.currentTarget.value ? Number(event.currentTarget.value) : null)} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="">Select a resource...</option>{resources.filter((r) => r.type !== "image").map((r) => <option key={r.id} value={r.id}>{r.title} ({r.type})</option>)}</select></label>}
+          <label className="flex items-center gap-3 text-sm font-semibold text-slate-700 sm:col-span-2"><input type="checkbox" checked={test.is_published !== false} onChange={(event) => patchTest(test.id, "is_published", event.currentTarget.checked)} className="h-5 w-5 accent-blue-700" /> Published to learners <span className="text-xs font-normal text-slate-500">Review all questions and answers before publishing. Click Save test to apply.</span></label>
           <div className="flex flex-wrap items-end justify-between gap-2 sm:col-span-2"><div className="flex gap-2"><button type="submit" disabled={testBusy} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"><Save size={15} /> Save test</button><button type="button" onClick={() => removeTest(test)} disabled={testBusy} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-700 disabled:opacity-50"><Trash2 size={15} /> Delete</button></div></div>
         </form>
         <div className="mt-4"><QuestionEditor moduleId={module.id} test={test} setTest={(updater) => setTests((current) => current.map((t) => t.id === test.id ? (typeof updater === "function" ? updater(t) : updater) : t))} onMessage={showMessage} /></div>

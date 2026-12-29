@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Clock3, LoaderCircle, ShieldCheck, UserRound, CalendarDays, Layers3, ArrowLeft, Trash2 } from "lucide-react";
 import { deleteUser, getAllUsers, getUserDetail } from "@/lib/auth";
 import { getRoles, syncUserRoles } from "@/lib/content";
@@ -35,6 +35,8 @@ export default function AdminUsersPage() {
   const [assignedRoles, setAssignedRoles] = useState(new Set());
   const [rolesBusy, setRolesBusy] = useState(false);
   const [rolesMessage, setRolesMessage] = useState("");
+  const [rolesError, setRolesError] = useState(false);
+  const detailEpoch = useRef(0);
 
   const loadUsers = useCallback(async () => {
     setError("");
@@ -54,33 +56,54 @@ export default function AdminUsersPage() {
   }, []);
 
   const openDetail = async (user) => {
+    const epoch = ++detailEpoch.current;
     setDetailLoading(true);
     setError("");
     try {
       const detail = await getUserDetail(user.id);
+      if (epoch !== detailEpoch.current) return;
       setSelected(detail);
       setAssignedRoles(new Set((detail.user?.roles || []).map((role) => role.id)));
       setRolesMessage("");
+      setRolesError(false);
+      setRolesBusy(false);
     } catch (requestError) {
-      setError(requestError.message);
+      if (epoch === detailEpoch.current) setError(requestError.message);
     } finally {
-      setDetailLoading(false);
+      if (epoch === detailEpoch.current) setDetailLoading(false);
     }
   };
 
+  const closeDetail = () => {
+    detailEpoch.current += 1;
+    setSelected(null);
+    setRolesBusy(false);
+    setRolesMessage("");
+    setRolesError(false);
+    setDetailLoading(false);
+  };
+
   async function saveRoles() {
-    if (!selected?.user) return;
+    if (rolesBusy || !selected?.user) return;
+    const epoch = detailEpoch.current;
     setRolesBusy(true);
     setRolesMessage("");
+    setRolesError(false);
     try {
       const updated = await syncUserRoles(selected.user.id, Array.from(assignedRoles));
+      // An administrator may have opened a different learner while this request ran.
+      // Never replace that learner's displayed roles with another account's response.
+      if (epoch !== detailEpoch.current) return;
       setAssignedRoles(new Set((updated.roles || []).map((role) => role.id)));
       setSelected((current) => current ? { ...current, user: { ...current.user, roles: updated.roles, selectedRoleId: updated.selectedRoleId } } : current);
       setRolesMessage("Role assignment saved.");
     } catch (requestError) {
-      setRolesMessage(requestError.message || "Could not save role assignment.");
+      if (epoch === detailEpoch.current) {
+        setRolesMessage(requestError.message || "Could not save role assignment.");
+        setRolesError(true);
+      }
     } finally {
-      setRolesBusy(false);
+      if (epoch === detailEpoch.current) setRolesBusy(false);
     }
   }
 
@@ -98,9 +121,10 @@ export default function AdminUsersPage() {
 
   if (selected) {
     const { user, summary, modules, visits } = selected;
+    const attempts = Array.isArray(selected.testAttempts) ? selected.testAttempts : [];
     return (
       <div className="min-w-0">
-        <button type="button" onClick={() => setSelected(null)} className="mb-5 inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white/80 px-4 py-2 text-sm font-semibold text-slate-600 hover:text-blue-700"><ArrowLeft size={15} /> Back to users</button>
+        <button type="button" onClick={closeDetail} className="mb-5 inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white/80 px-4 py-2 text-sm font-semibold text-slate-600 hover:text-blue-700"><ArrowLeft size={15} /> Back to users</button>
         <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div className="flex items-center gap-3"><span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-blue-700"><UserRound size={22} /></span><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">User overview</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">{user.name}</h2><p className="mt-1 break-all text-sm text-slate-500">{user.email}</p></div></div>
           <div className="flex items-center gap-2">
@@ -113,7 +137,7 @@ export default function AdminUsersPage() {
           <div className="mb-6 rounded-2xl border border-indigo-100 bg-indigo-50/50 p-5">
             <p className="text-xs font-bold uppercase tracking-[0.16em] text-indigo-700">Assigned roles</p>
             <p className="mt-1 text-sm text-slate-600">Choose the roles this learner can pick from after login. Their visible modules and sections are filtered by the selected role.</p>
-            {rolesMessage && <p className={`mt-3 rounded-xl border px-3 py-2 text-xs ${rolesMessage.includes("Could not") ? "border-rose-200 bg-rose-50 text-rose-700" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`} role="status">{rolesMessage}</p>}
+            {rolesMessage && <p className={`mt-3 rounded-xl border px-3 py-2 text-xs ${rolesError ? "border-rose-200 bg-rose-50 text-rose-700" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`} role={rolesError ? "alert" : "status"}>{rolesMessage}</p>}
             {allRoles.length === 0 ? (
               <p className="mt-3 rounded-xl border border-dashed border-slate-200 bg-white/60 px-4 py-5 text-sm text-slate-500">No roles exist yet. Create roles in the <strong>Roles</strong> admin page first.</p>
             ) : (
@@ -179,6 +203,43 @@ export default function AdminUsersPage() {
             </div>
           ))}
         </div>
+
+        <section className="mb-8" aria-labelledby="test-attempt-history">
+          <h3 id="test-attempt-history" className="mb-3 text-lg font-black text-slate-950 dark:text-slate-100">Test attempts and results</h3>
+          <p className="mb-3 text-xs text-slate-500">Results are saved at submission and remain available when a test is edited. Showing {attempts.length} of {selected.testAttemptsTotal ?? attempts.length} attempts.</p>
+          {attempts.length === 0 && <p className="rounded-xl border border-dashed border-slate-300 bg-white/60 p-5 text-sm text-slate-500">No submitted training tests yet.</p>}
+          <div className="space-y-3">
+            {attempts.map((attempt) => (
+              <article key={attempt.id} className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-slate-800">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h4 className="font-bold text-slate-900 dark:text-slate-100">{attempt.title}</h4>
+                    <p className="mt-1 text-xs text-slate-500">{attempt.courseTitle || "Archived module"} · Attempt {attempt.attemptNumber} · {formatDateTime(attempt.submittedAt)}</p>
+                  </div>
+                  <div className="text-right">
+                    <span className={`rounded-full px-3 py-1.5 text-xs font-bold ${attempt.passed ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>{attempt.passed ? "Passed" : "Not passed"} · {Number(attempt.score).toFixed(2).replace(/\.00$/, "")}%</span>
+                    <p className="mt-2 text-xs text-slate-500">{attempt.pointsEarned} / {attempt.pointsTotal} points</p>
+                  </div>
+                </div>
+                {Array.isArray(attempt.questions) && attempt.questions.length > 0 && (
+                  <details className="mt-4 border-t border-slate-100 pt-3">
+                    <summary className="cursor-pointer text-sm font-semibold text-blue-700">Review submitted answers</summary>
+                    <ol className="mt-3 space-y-3">
+                      {attempt.questions.filter((question) => question && typeof question === "object").map((question, index) => (
+                        <li key={`${question.id ?? index}-${index}`} className="rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-700/50">
+                          <p className="font-semibold text-slate-800 dark:text-slate-100">{index + 1}. {String(question.question ?? "Question")}</p>
+                          <p className="mt-1 text-slate-600 dark:text-slate-300">Submitted: {String(question.answer ?? "—")}</p>
+                          <p className={`mt-1 text-xs font-semibold ${question.isCorrect ? "text-emerald-700" : "text-amber-700"}`}>{question.isCorrect ? "Correct" : "Incorrect"} · {question.earnedPoints ?? 0} / {question.points ?? 0} points</p>
+                          {question.correctAnswer !== undefined && <p className="mt-1 text-xs text-slate-500">Expected: {String(question.correctAnswer)}</p>}
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+                )}
+              </article>
+            ))}
+          </div>
+        </section>
 
         <h3 className="mb-3 text-lg font-black text-slate-950 dark:text-slate-100">Visit frequency</h3>
         <div className="mb-6"><ActivityTrendChart visits={visits} /></div>

@@ -409,6 +409,6 @@ export async function importPdfQuestions(moduleId, file) {
 }
 
 export async function generateAdminTrainingTest(moduleId, data) {
-  const response = await apiRequest(`admin/training-modules/${moduleId}/test/generate`, { method: "POST", body: data });
+  const response = await apiRequest(`admin/training-modules/${moduleId}/test/generate`, { method: "POST", body: data, timeoutMs: 150000 });
   return response.test;
 }

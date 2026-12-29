@@ -21,7 +21,7 @@ function BackendUnavailable({ onRetry }) {
       <div className="rounded-3xl border border-amber-200 bg-amber-50 p-7 shadow-lg">
         <p className="text-3xl">🔌</p>
         <h2 className="mt-3 text-xl font-black text-slate-900">Backend connection unavailable</h2>
-        <p className="mt-2 text-sm leading-6 text-slate-600">Start the Laravel API and verify the <code className="rounded bg-white px-1.5 py-0.5">LARAVEL_API_ORIGIN</code> setting, then retry.</p>
+        <p className="mt-2 text-sm leading-6 text-slate-600">We could not connect to the service. Please try again shortly. If the problem continues, contact your administrator.</p>
         <button type="button" onClick={onRetry} className="mt-5 rounded-xl bg-blue-700 px-5 py-3 text-sm font-bold text-white">Retry connection</button>
       </div>
     </div>

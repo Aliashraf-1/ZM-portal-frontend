@@ -8,7 +8,8 @@ import "vidflowx/styles.css";
 import AuthGuard from "@/components/AuthGuard";
 import PdfViewer from "@/components/PdfViewer";
 import { getCurrentUser } from "@/lib/auth";
-import { getTrainingCourse, getLockedAnswers, submitTrainingTest, submitTrainingTestById } from "@/lib/content";
+import { getTrainingCourse, getTrainingTest, getTrainingTestById, submitTrainingTest, submitTrainingTestById } from "@/lib/content";
+import { answerMap, applyTrainingHeartbeat, needsTrainingRefresh, normalizeCourse, normalizeTest } from "@/lib/training-state.mjs";
 import { recordTime } from "@/lib/progress";
 import { translateToUrdu } from "@/lib/translator";
 import { CourseIcon } from "@/lib/icons";
@@ -23,7 +24,7 @@ function formatMinutes(seconds) {
 function safeUrl(value) {
   const source = String(value || "").trim();
   if (!source) return "";
-  if (source.startsWith("/")) return source;
+  if (source.startsWith("/") && !source.startsWith("//")) return source;
   try {
     const parsed = new URL(source);
     return parsed.protocol === "https:" || parsed.protocol === "http:" ? source : "";
@@ -42,6 +43,11 @@ function TranslatableText({ text, className = "", children, bilingual = true }) 
   const [showEnglish, setShowEnglish] = useState(true);
 
   const source = text ?? children ?? "";
+
+  useEffect(() => {
+    setTranslated(null);
+    setShowEnglish(true);
+  }, [source]);
 
   const doTranslate = async () => {
     setBusy(true);
@@ -136,7 +142,7 @@ function useVideoController(resourceId) {
   return { playerRef, register, requestPlay };
 }
 
-function VideoResource({ resource, course, isAdmin = false }) {
+function VideoResource({ resource, isAdmin = false }) {
   const { playerRef, register, requestPlay } = useVideoController(resource.id);
   const [volume, setVolume] = useState(1);
   const [error, setError] = useState("");
@@ -201,15 +207,12 @@ function VideoResource({ resource, course, isAdmin = false }) {
         </label>}
       </div>
       {error && <p className="px-4 pb-4 text-sm text-amber-700" role="status">{error}</p>}
-      {resource.tests?.length > 0 && <ResourceTests tests={resource.tests} courseSlug={course.slug} />}
     </article>
   );
 }
 
-function PdfResource({ resource, course, isAdmin = false, onActiveResourceChange }) {
-  // Embedded PDF viewer (#8): renders inside the app, never an external tab.
-  // The viewer tracks ACTIVE reading time and credits it to this resource.
-  return <PdfViewer resource={resource} course={course} isAdmin={isAdmin} onActiveResourceChange={onActiveResourceChange} />;
+function PdfResource({ resource, isAdmin = false, onReadyChange }) {
+  return <PdfViewer resource={resource} isAdmin={isAdmin} onReadyChange={onReadyChange} />;
 }
 
 function ImageResource({ resource }) {
@@ -228,21 +231,26 @@ function ImageResource({ resource }) {
   );
 }
 
-function ResourceSequence({ resources = [], course, isAdmin = false, onActiveResourceChange }) {
+function ResourceSequence({ resources = [], course, isAdmin = false, onReadyChange, onTestCompleted }) {
   if (!resources.length) return <div className="rounded-2xl border border-dashed border-slate-200 bg-white/55 p-5 text-sm text-slate-500">No videos, documents, or images have been added to this section yet.</div>;
   return <div className="space-y-4">{resources.map((resource) => {
-    if (resource.type === "video") return <div key={resource.id} data-resource-id={resource.id}><VideoResource resource={resource} course={course} isAdmin={isAdmin} /></div>;
-    if (resource.type === "pdf") return <div key={resource.id} data-resource-id={resource.id}><PdfResource resource={resource} course={course} isAdmin={isAdmin} onActiveResourceChange={onActiveResourceChange} /></div>;
-    if (resource.type === "image") return <div key={resource.id} data-resource-id={resource.id}><ImageResource resource={resource} /></div>;
-    return null;
+    const locked = !isAdmin && resource.isUnlocked === false;
+    return <div key={resource.id} data-resource-id={resource.id} data-resource-unlocked={!locked}>
+      {locked ? <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5 text-sm text-slate-600"><p className="font-bold text-slate-800">{resource.title}</p><p className="mt-2"><LockKeyhole size={16} className="mr-2 inline" />Complete the required time on the earlier resources in this section to open this item.</p></div> : <>
+        {resource.type === "video" && <VideoResource resource={resource} isAdmin={isAdmin} />}
+        {resource.type === "pdf" && <PdfResource resource={resource} isAdmin={isAdmin} onReadyChange={onReadyChange} />}
+        {resource.type === "image" && <ImageResource resource={resource} />}
+        {resource.tests?.length > 0 && <ResourceTests tests={resource.tests} courseSlug={course.slug} onCompleted={onTestCompleted} />}
+      </>}
+    </div>;
   })}</div>;
 }
 
-function ResourceTests({ tests, courseSlug }) {
+function ResourceTests({ tests, courseSlug, onCompleted }) {
   return (
     <div className="mt-3 border-t border-slate-100 bg-slate-50/60 px-4 py-3">
       <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-slate-500">Test after this resource</p>
-      <div className="space-y-3">{tests.map((test) => <TestRunner key={test.id} test={test} courseSlug={courseSlug} compact />)}</div>
+      <div className="space-y-3">{tests.map((test) => <TestRunner key={test.id} test={test} courseSlug={courseSlug} onCompleted={onCompleted} compact />)}</div>
     </div>
   );
 }
@@ -263,293 +271,374 @@ function SectionContent({ section }) {
   return <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-md shadow-blue-950/5 backdrop-blur sm:p-6"><h2 className="text-xl font-black text-slate-950">{section.title}</h2><p className="mt-3 text-sm leading-7 text-slate-600"><TranslatableText text={text} /></p></div>;
 }
 
-function TestRunner({ test, courseSlug, compact = false }) {
+function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPassed = false }) {
+  const [currentTest, setCurrentTest] = useState(() => normalizeTest(test));
   const [answers, setAnswers] = useState({});
+  const [lockedAnswers, setLockedAnswers] = useState({});
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  // Answer-locking (#5): locked answers are frozen and rendered as permanently
-  // selected. The backend enforces the lock; this is the UI side.
-  const [lockedAnswers, setLockedAnswers] = useState({});
-  const [lockModeActive, setLockModeActive] = useState(false);
-  const isById = test.placementType && test.placementType !== "module";
+  const [loadError, setLoadError] = useState(false);
+  const [reload, setReload] = useState(0);
+  const submitting = useRef(false);
 
-  // Fetch locked answers on mount so they survive a page refresh and render
-  // as permanently selected. Only by-ID tests have the locked-answers endpoint.
   useEffect(() => {
-    if (!isById || !test.id) return;
     let active = true;
-    getLockedAnswers(test.id)
-      .then((data) => {
-        if (!active) return;
-        setLockedAnswers(data.lockedAnswers || {});
-        setLockModeActive(data.locked);
-        // Pre-populate answers with locked values so they render as selected.
-        setAnswers((current) => ({ ...current, ...(data.lockedAnswers || {}) }));
-      })
-      .catch(() => {
-        // If the endpoint is unavailable, proceed without locking (backend still enforces).
-      });
+    const initial = normalizeTest(test);
+    setCurrentTest(initial);
+    setAnswers({});
+    setLockedAnswers({});
+    setResult(null);
+    setError("");
+    setLoadError(false);
+    if (!initial || initial.isAvailable === false) {
+      setLoading(false);
+      return () => { active = false; };
+    }
+    setLoading(true);
+    const request = initial.id ? getTrainingTestById(initial.id) : getTrainingTest(courseSlug);
+    request.then((data) => {
+      if (!active) return;
+      const loaded = normalizeTest(data);
+      if (!loaded) throw new Error("The test could not be loaded. Please reload it.");
+      setCurrentTest(loaded);
+      setLockedAnswers(loaded.lockedAnswers);
+      setAnswers({ ...loaded.lockedAnswers });
+      setResult(loaded.lastResult || null);
+    }).catch((requestError) => {
+      if (!active) return;
+      setError(requestError.message || "Could not load your test and saved answers.");
+      setLoadError(true);
+    }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [isById, test.id]);
+    // Counters refreshed by the page heartbeat must not reset an in-progress answer form.
+  }, [test?.id, test?.isAvailable, courseSlug, reload]);
 
-  // A question is locked if a locked answer exists for it.
-  const isLocked = (questionId) => {
-    const qid = String(questionId);
-    return Object.prototype.hasOwnProperty.call(lockedAnswers, qid) && lockedAnswers[qid] !== "";
-  };
+  const questions = currentTest?.questions || [];
+  const locked = (id) => Object.prototype.hasOwnProperty.call(lockedAnswers, String(id));
+  const allLocked = questions.length > 0 && questions.every((question) => locked(question.id));
+  const attemptsRemain = currentTest?.attemptsRemaining == null || currentTest.attemptsRemaining > 0;
+  const canSubmit = !loading && !loadError && currentTest?.isAvailable !== false
+    && currentTest?.canSubmit !== false && !currentTest?.configurationError && questions.length > 0 && attemptsRemain;
+  const canRetry = canSubmit && !allLocked;
 
   async function submit(event) {
     event.preventDefault();
+    if (submitting.current || !canSubmit) return;
+    if (questions.some((question) => !String(answers[question.id] ?? "").trim())) {
+      setError("Answer every question before submitting the test.");
+      return;
+    }
+    submitting.current = true;
     setBusy(true);
     setError("");
     try {
-      // When locked, the backend requires the locked answers be unchanged.
-      // We submit the current answers (locked ones are pre-populated and
-      // cannot be changed in the UI, so they match the stored values).
-      const response = isById
-        ? await submitTrainingTestById(test.id, answers)
+      const response = currentTest.id
+        ? await submitTrainingTestById(currentTest.id, answers)
         : await submitTrainingTest(courseSlug, answers);
-      setResult(response.result);
+      const saved = response?.result;
+      if (!saved || typeof saved !== "object" || typeof saved.passed !== "boolean") {
+        throw new Error("The result could not be displayed. Reload this test to check whether your attempt was saved.");
+      }
+      const frozen = answerMap(saved.lockedAnswers);
+      setLockedAnswers(frozen);
+      setCurrentTest((current) => ({
+        ...current,
+        attemptsUsed: saved.attemptsUsed,
+        attemptsRemaining: saved.attemptsRemaining,
+        canSubmit: saved.attemptsRemaining == null || saved.attemptsRemaining > 0,
+      }));
+      setResult(saved);
+      onCompleted?.(saved);
     } catch (requestError) {
-      setError(requestError.message || "Could not submit the test.");
+      setError(requestError.message || "Could not submit the test. Your selected answers are still here.");
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
 
   function reset() {
-    setAnswers({});
+    // Keep every frozen value selected; an empty reset leaves disabled questions unanswered.
+    setAnswers({ ...lockedAnswers });
     setResult(null);
     setError("");
   }
 
+  if (!currentTest) return null;
+  const review = Array.isArray(result?.questions) ? result.questions.filter((item) => item && typeof item === "object") : [];
+  const unavailable = currentTest.isAvailable === false;
+
   return (
-    <section className={compact ? "" : "mt-9 rounded-2xl border border-white/80 bg-white/85 p-5 shadow-xl shadow-blue-950/5 backdrop-blur sm:p-7"}>
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Knowledge check</p><h2 className="mt-1 text-xl font-black tracking-tight text-slate-950">{test.title}</h2>{test.description && <p className="mt-2 max-w-3xl whitespace-pre-line text-sm leading-6 text-slate-600">{test.description}</p>}</div><span className="shrink-0 rounded-full bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700">Pass mark {test.passPercentage}%</span></div>
-      {lockModeActive && <p className="mt-3 inline-flex items-center gap-2 rounded-xl bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-800"><LockKeyhole size={14} /> One-time selection: your chosen answers are locked and cannot be changed.</p>}
-      {result && <div className={`mt-4 rounded-2xl border p-4 ${result.passed ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`} role="status"><div className="flex flex-wrap items-center gap-3"><span className={`text-base font-black ${result.passed ? "text-emerald-800" : "text-amber-900"}`}>{result.passed ? "Passed" : "Not quite — try again"}</span><span className="rounded-full bg-white/80 px-3 py-1.5 text-sm font-extrabold text-slate-800">Score {result.score}%</span></div>{result.passed ? <p className="mt-3 text-sm font-semibold text-emerald-800">Test passed.</p> : <button type="button" onClick={reset} className="mt-3 min-h-11 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white">Retry test</button>}</div>}
-      {error && <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">{error}</div>}
-      {!result && <form onSubmit={submit} className="mt-4 space-y-3">{test.questions?.map((question, index) => {
-        const locked = isLocked(question.id);
-        return (
-        <fieldset key={question.id} className={`rounded-2xl border p-4 ${locked ? "border-amber-200 bg-amber-50/40" : "border-slate-200 bg-slate-50/70"}`}>
-        <legend className="sr-only">Question {index + 1}</legend>
-        <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-400">Question {index + 1} · {question.points} {question.points === 1 ? "point" : "points"}{locked && <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700"><LockKeyhole size={10} /> Locked</span>}</p>
-        <h3 className="mt-2 text-base font-extrabold leading-6 text-slate-900"><TranslatableText text={question.question} /></h3>
-        {question.questionType === "multiple_choice" && <div className="mt-3 grid gap-2">{(question.options || []).map((option) => <label key={option} className={`flex min-h-12 items-center gap-3 rounded-xl border px-3 py-3 text-sm ${locked ? "cursor-not-allowed border-slate-200 bg-white/60 text-slate-500" : "cursor-pointer border-slate-200 bg-white text-slate-700 hover:border-blue-200"} ${answers[question.id] === option ? "border-blue-400 bg-blue-50 text-blue-800" : ""}`}><input type="radio" name={`q-${question.id}-${test.id}`} value={option} checked={answers[question.id] === option} disabled={locked} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="h-4 w-4 accent-blue-700" />{option}</label>)}</div>}
-        {question.questionType === "true_false" && <div className="mt-3 grid grid-cols-2 gap-3">{["True", "False"].map((option) => <button key={option} type="button" disabled={locked} aria-pressed={answers[question.id] === option} onClick={() => setAnswers((current) => ({ ...current, [question.id]: option }))} className={`min-h-12 rounded-xl border px-4 py-3 text-sm font-bold transition ${answers[question.id] === option ? "border-blue-600 bg-blue-50 text-blue-800" : "border-slate-200 bg-white text-slate-600 hover:border-blue-200"} ${locked ? "cursor-not-allowed opacity-60" : ""}`}>{option}</button>)}</div>}
-        {question.questionType === "short_answer" && <label className="mt-3 block"><span className="sr-only">Answer</span><input type="text" value={answers[question.id] || ""} disabled={locked} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className={`min-h-12 w-full rounded-xl border bg-white px-3 py-3 text-sm ${locked ? "border-amber-200 text-slate-500" : "border-slate-200"}`} placeholder="Type your answer" autoComplete="off" /></label>}
-      </fieldset>
-        );
-      })}<button type="submit" disabled={busy || test.questions?.length === 0} className="min-h-12 w-full rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-900/10 disabled:opacity-60 sm:w-auto">{busy ? "Checking answers..." : "Submit test"}</button></form>}
+    <section className={compact ? "" : "mt-9 rounded-2xl border border-white/80 bg-white/85 p-5 shadow-xl shadow-blue-950/5 backdrop-blur sm:p-7"} aria-label={currentTest.title}>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Knowledge check</p>
+          <h2 className="mt-1 text-xl font-black tracking-tight text-slate-950">{currentTest.title}</h2>
+          {currentTest.description && <p className="mt-2 max-w-3xl whitespace-pre-line text-sm leading-6 text-slate-600">{currentTest.description}</p>}
+        </div>
+        <span className="shrink-0 rounded-full bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700">Pass mark {currentTest.passPercentage}%</span>
+      </div>
+      {currentTest.maxAttempts && <p className="mt-3 text-xs font-semibold text-slate-600">Attempts used: {currentTest.attemptsUsed || 0} / {currentTest.maxAttempts}</p>}
+      {alreadyPassed && !result && <p className="mt-3 text-sm font-semibold text-emerald-700">You have already passed this module test.</p>}
+      {currentTest.answerLockMode === "lock" && <p className="mt-3 inline-flex items-center gap-2 rounded-xl bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-800"><LockKeyhole size={14} /> Your answers become permanent after your first submitted attempt. You may change them before that submission.</p>}
+      {unavailable && <p className="mt-4 rounded-xl bg-slate-50 p-4 text-sm text-slate-600"><LockKeyhole size={16} className="mr-2 inline" /> Complete the required training available to you to open this test.</p>}
+      {loading && <p className="mt-4 text-sm text-slate-500" role="status">Loading your test and saved answers...</p>}
+      {(error || currentTest.configurationError) && <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">{error || currentTest.configurationError}{loadError && <button type="button" onClick={() => setReload((value) => value + 1)} className="ml-3 font-bold underline">Reload test</button>}</div>}
+      {!loading && !attemptsRemain && <p className="mt-3 text-sm font-semibold text-slate-600">You have used all the attempts allowed for this test. Your saved result remains available below.</p>}
+      {!loading && result && (
+        <div className={`mt-4 rounded-2xl border p-4 ${result.passed ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`} role="status">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className={`text-base font-black ${result.passed ? "text-emerald-800" : "text-amber-900"}`}>{result.passed ? "Passed" : "Not passed"}</span>
+            <span className="rounded-full bg-white/80 px-3 py-1.5 text-sm font-extrabold text-slate-800">Score {result.score}%</span>
+            <span className="text-xs font-semibold text-slate-600">{result.earnedPoints} / {result.totalPoints} points · Required {result.passPercentage}%</span>
+          </div>
+          <ul className="mt-4 space-y-3">{review.map((item, index) => (
+            <li key={`${item.id}-${index}`} className="rounded-xl bg-white/75 p-3 text-sm">
+              <p className="font-bold text-slate-800">{typeof item.question === "string" ? item.question : "Question"}</p>
+              <p className="mt-1 text-slate-600">Your answer: {typeof item.answer === "string" ? item.answer : "Unavailable"}</p>
+              <p className={`mt-1 font-semibold ${item.isCorrect === true ? "text-emerald-700" : "text-rose-700"}`}>{item.isCorrect === true ? "Correct" : item.isCorrect === false ? "Incorrect" : "Result unavailable"}{Number.isFinite(item.points) ? ` · ${item.earnedPoints} / ${item.points} points` : ""}</p>
+              {typeof item.correctAnswer === "string" && <p className="mt-1 text-slate-700">Correct answer: {item.correctAnswer}</p>}
+            </li>
+          ))}</ul>
+          {result.reviewUnavailable && <p className="mt-3 text-sm text-slate-600">The score was saved, but detailed review is unavailable for this older attempt.</p>}
+          {result.passed && <p className="mt-3 text-sm font-semibold text-emerald-800">{currentTest.placementType === "module" ? (result.courseCompleted ? "Your module is complete." : "Test passed. Complete the module's required learning time to finish it.") : "Test passed."}</p>}
+          {!result.passed && canRetry && <button type="button" onClick={reset} className="mt-3 min-h-11 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white">Retry test</button>}
+          {!result.passed && allLocked && <p className="mt-3 text-sm font-semibold text-amber-900">Your submitted answers are locked. Contact an administrator if this attempt needs review.</p>}
+        </div>
+      )}
+      {!loading && !loadError && !unavailable && !result && !currentTest.configurationError && (
+        <form onSubmit={submit} className="mt-4 space-y-3">
+          {questions.map((question, index) => {
+            const frozen = locked(question.id);
+            const disabled = frozen || busy || !canSubmit;
+            return (
+              <fieldset key={question.id} disabled={disabled} className={`rounded-2xl border p-4 ${frozen ? "border-amber-200 bg-amber-50/40" : "border-slate-200 bg-slate-50/70"}`}>
+                <legend className="sr-only">Question {index + 1}</legend>
+                <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-400">Question {index + 1} · {question.points} {question.points === 1 ? "point" : "points"}{frozen && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-700">Locked</span>}</p>
+                <h3 className="mt-2 text-base font-extrabold leading-6 text-slate-900"><TranslatableText text={question.question} /></h3>
+                {(question.questionType === "multiple_choice" || question.questionType === "true_false") && <div className="mt-3 grid gap-2">{(question.questionType === "true_false" ? ["True", "False"] : question.options).map((option) => (
+                  <label key={option} className={`flex min-h-12 items-center gap-3 rounded-xl border px-3 py-3 text-sm ${disabled ? "cursor-not-allowed border-slate-200 bg-white/60 text-slate-500" : "cursor-pointer border-slate-200 bg-white text-slate-700 hover:border-blue-200"} ${answers[question.id] === option ? "border-blue-400 bg-blue-50 text-blue-800" : ""}`}>
+                    <input type="radio" name={`q-${question.id}-${currentTest.id}`} value={option} checked={answers[question.id] === option} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="h-4 w-4 accent-blue-700" />{option}
+                  </label>
+                ))}</div>}
+                {question.questionType === "short_answer" && <label className="mt-3 block"><span className="sr-only">Answer to question {index + 1}</span><input type="text" maxLength={4000} value={answers[question.id] ?? ""} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm" placeholder="Type your answer" autoComplete="off" /></label>}
+              </fieldset>
+            );
+          })}
+          <button type="submit" disabled={busy || !canSubmit} className="min-h-12 w-full rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-900/10 disabled:opacity-60 sm:w-auto">{busy ? "Checking answers..." : "Submit test"}</button>
+        </form>
+      )}
     </section>
   );
 }
 
 function TrainingTest({ course, onCompleted }) {
-  const test = course.test;
-  const [answers, setAnswers] = useState({});
-  const [result, setResult] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  // Answer-locking (#5) — same as TestRunner: fetch locked answers on mount.
-  const [lockedAnswers, setLockedAnswers] = useState({});
-  const [lockModeActive, setLockModeActive] = useState(false);
-  if (!test) return null;
-
-  useEffect(() => {
-    if (!test?.id) return;
-    let active = true;
-    getLockedAnswers(test.id)
-      .then((data) => {
-        if (!active) return;
-        setLockedAnswers(data.lockedAnswers || {});
-        setLockModeActive(data.locked);
-        setAnswers((current) => ({ ...current, ...(data.lockedAnswers || {}) }));
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [test?.id]);
-
-  const isLocked = (questionId) => {
-    const qid = String(questionId);
-    return Object.prototype.hasOwnProperty.call(lockedAnswers, qid) && lockedAnswers[qid] !== "";
-  };
-
-  async function submit(event) {
-    event.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      const response = await submitTrainingTest(course.slug, answers);
-      setResult(response.result);
-      onCompleted(response.result);
-    } catch (requestError) {
-      setError(requestError.message || "Could not submit the test.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function reset() {
-    setAnswers({});
-    setResult(null);
-    setError("");
-  }
-
-  return (
-    <section className="mt-9 rounded-2xl border border-white/80 bg-white/85 p-5 shadow-xl shadow-blue-950/5 backdrop-blur sm:p-7">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Knowledge check</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">{test.title}</h2>{test.description && <p className="mt-2 max-w-3xl whitespace-pre-line text-sm leading-6 text-slate-600">{test.description}</p>}</div><span className="shrink-0 rounded-full bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700">Pass mark {test.passPercentage}%</span></div>
-      {course.testPassed && !result && <p className="mt-4 inline-flex items-center gap-2 rounded-xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700"><CheckCircle2 size={17} /> You have passed this test.</p>}
-      {lockModeActive && <p className="mt-4 inline-flex items-center gap-2 rounded-xl bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-800"><LockKeyhole size={14} /> One-time selection: your chosen answers are locked and cannot be changed.</p>}
-      {error && <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">{error}</div>}
-      {result ? <div className={`mt-5 rounded-2xl border p-5 ${result.passed ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`} role="status"><div className="flex flex-wrap items-center gap-3"><span className={`text-lg font-black ${result.passed ? "text-emerald-800" : "text-amber-900"}`}>{result.passed ? "Passed" : "Not quite — try again"}</span><span className="rounded-full bg-white/80 px-3 py-1.5 text-sm font-extrabold text-slate-800">Score {result.score}%</span><span className="text-xs font-semibold text-slate-600">Required {result.passPercentage}%</span></div><ul className="mt-4 space-y-3">{result.questions.map((item) => <li key={item.id} className="rounded-xl bg-white/75 p-3 text-sm"><p className="font-bold text-slate-800">{item.question}</p><p className={`mt-1 ${item.isCorrect ? "text-emerald-700" : "text-rose-700"}`}>{item.isCorrect ? "Correct" : `Your answer: ${item.answer}`}</p>{!item.isCorrect && <p className="mt-1 text-sm font-semibold text-slate-700">Correct answer: {item.correctAnswer}</p>}</li>)}</ul>{result.passed ? <p className="mt-4 text-sm font-semibold text-emerald-800">{result.timeCompleted ? "Your module is complete." : "The test is passed. Finish the time requirement to unlock the next training."}</p> : <button type="button" onClick={reset} className="mt-4 min-h-11 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white">Retry test</button>}</div> : <form onSubmit={submit} className="mt-5 space-y-4">{test.questions?.map((question, index) => {
-        const locked = isLocked(question.id);
-        return (
-        <fieldset key={question.id} className={`rounded-2xl border p-4 sm:p-5 ${locked ? "border-amber-200 bg-amber-50/40" : "border-slate-200 bg-slate-50/70"}`}><legend className="sr-only">Question {index + 1}</legend><p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-400">Question {index + 1} · {question.points} {question.points === 1 ? "point" : "points"}{locked && <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700"><LockKeyhole size={10} /> Locked</span>}</p><h3 className="mt-2 text-base font-extrabold leading-6 text-slate-900"><TranslatableText text={question.question} /></h3>{question.questionType === "multiple_choice" && <div className="mt-3 grid gap-2">{(question.options || []).map((option) => <label key={option} className={`flex min-h-12 items-center gap-3 rounded-xl border px-3 py-3 text-sm ${locked ? "cursor-not-allowed border-slate-200 bg-white/60 text-slate-500" : "cursor-pointer border-slate-200 bg-white text-slate-700 hover:border-blue-200"} ${answers[question.id] === option ? "border-blue-400 bg-blue-50 text-blue-800" : ""}`}><input type="radio" name={`q-${question.id}`} value={option} checked={answers[question.id] === option} disabled={locked} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="h-4 w-4 accent-blue-700" />{option}</label>)}</div>}{question.questionType === "true_false" && <div className="mt-3 grid grid-cols-2 gap-3">{["True", "False"].map((option) => <button key={option} type="button" disabled={locked} aria-pressed={answers[question.id] === option} onClick={() => setAnswers((current) => ({ ...current, [question.id]: option }))} className={`min-h-12 rounded-xl border px-4 py-3 text-sm font-bold transition ${answers[question.id] === option ? "border-blue-600 bg-blue-50 text-blue-800" : "border-slate-200 bg-white text-slate-600 hover:border-blue-200"} ${locked ? "cursor-not-allowed opacity-60" : ""}`}>{option}</button>)}</div>}{question.questionType === "short_answer" && <label className="mt-3 block"><span className="sr-only">Answer</span><input type="text" value={answers[question.id] || ""} disabled={locked} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className={`min-h-12 w-full rounded-xl border bg-white px-3 py-3 text-sm ${locked ? "border-amber-200 text-slate-500" : "border-slate-200"}`} placeholder="Type your answer" autoComplete="off" /></label>}</fieldset>
-        );
-      })}<button type="submit" disabled={busy || test.questions?.length === 0} className="min-h-12 w-full rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-900/10 disabled:opacity-60 sm:w-auto">{busy ? "Checking answers..." : "Submit test"}</button></form>}
-    </section>
-  );
+  return course.test ? <TestRunner test={course.test} courseSlug={course.slug} onCompleted={onCompleted} alreadyPassed={course.testPassed} /> : null;
 }
 
 function CourseView({ slug }) {
   const [course, setCourse] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [progressError, setProgressError] = useState("");
   const courseRef = useRef(null);
+  const pageEpoch = useRef(0);
+  const refreshEpoch = useRef(0);
+  const visibleResources = useRef(new Map());
+  const readyResources = useRef(new Map());
+  const playingVideos = useRef(new Set());
   courseRef.current = course;
   const isAdmin = Boolean(getCurrentUser()?.role === "admin");
 
-  // Guarantee that only ONE video plays at a time across the whole page. The video player
-  // component already requests a pause on the others, but we add a DOM-level guarantee so that
-  // whenever any <video> element starts playing, every other <video> is paused. This fixes the
-  // bug where a second video could play on top of the first.
+  const onResourceReady = useCallback((resourceId, ready) => {
+    readyResources.current.set(String(resourceId), Boolean(ready));
+  }, []);
+
+  // Only one video plays at a time. A visible video earns resource time while playing.
   useEffect(() => {
+    const resourceKey = (target) => target?.closest?.("[data-resource-id]")?.getAttribute("data-resource-id");
     const onPlay = (event) => {
       const target = event.target;
-      if (!target || target.tagName !== "VIDEO") return;
+      if (target?.tagName !== "VIDEO") return;
       document.querySelectorAll("video").forEach((other) => {
-        if (other !== target) {
-          try { other.pause(); } catch { /* ignore */ }
-        }
+        if (other !== target) other.pause();
       });
+      const key = resourceKey(target);
+      if (key) playingVideos.current.add(key);
     };
-    document.addEventListener("play", onPlay, true);
-    return () => document.removeEventListener("play", onPlay, true);
+    const onPause = (event) => {
+      const key = resourceKey(event.target);
+      if (key) playingVideos.current.delete(key);
+    };
+    document.addEventListener("playing", onPlay, true);
+    document.addEventListener("pause", onPause, true);
+    document.addEventListener("ended", onPause, true);
+    document.addEventListener("waiting", onPause, true);
+    return () => {
+      document.removeEventListener("playing", onPlay, true);
+      document.removeEventListener("pause", onPause, true);
+      document.removeEventListener("ended", onPause, true);
+      document.removeEventListener("waiting", onPause, true);
+      playingVideos.current.clear();
+    };
   }, []);
 
   const loadCourse = useCallback(async () => {
+    const epoch = ++pageEpoch.current;
     setLoading(true);
     setError("");
     try {
-      const currentUser = getCurrentUser();
-      if (!currentUser) throw new Error("Please sign in to continue.");
-      const item = await getTrainingCourse(slug);
-      setCourse(item);
+      if (!getCurrentUser()) throw new Error("Please sign in to continue.");
+      const item = normalizeCourse(await getTrainingCourse(slug));
+      if (!item) throw new Error("The training data could not be loaded. Please try again.");
+      if (epoch === pageEpoch.current) setCourse(item);
     } catch (requestError) {
-      setError(requestError.message || "Could not load this training.");
+      if (epoch === pageEpoch.current) {
+        setCourse(null);
+        setError(requestError.message || "Could not load this training.");
+      }
     } finally {
-      setLoading(false);
+      if (epoch === pageEpoch.current) setLoading(false);
     }
   }, [slug]);
 
   useEffect(() => {
     loadCourse();
     window.addEventListener("zd:content-change", loadCourse);
-    return () => window.removeEventListener("zd:content-change", loadCourse);
+    return () => {
+      pageEpoch.current += 1;
+      window.removeEventListener("zd:content-change", loadCourse);
+    };
   }, [loadCourse]);
 
-  // Heartbeat: track time for the course and, when a resource is active, that resource so the
-  // admin-set per-resource required time is satisfied before the next resource unlocks.
+  const refreshCourse = useCallback(async () => {
+    const epoch = pageEpoch.current;
+    const refresh = ++refreshEpoch.current;
+    try {
+      const item = normalizeCourse(await getTrainingCourse(slug));
+      if (item && epoch === pageEpoch.current && refresh === refreshEpoch.current) setCourse(item);
+    } catch {
+      // Saved counters remain visible; the next saved progress update can refresh access again.
+    }
+  }, [slug]);
+
+  const resourceSignature = course ? [...course.resources, ...course.sections.flatMap((section) => section.resources)]
+    .map((resource) => `${resource.id}:${resource.isUnlocked !== false}`).join(",") : "";
+
   useEffect(() => {
-    if (!course?.slug) return undefined;
-    let checkpoint = Date.now();
-    let busy = false;
-    let active = true;
-
-    const flush = async (allowHidden = false) => {
-      if (busy) return;
-      if (!allowHidden && document.visibilityState !== "visible") {
-        checkpoint = Date.now();
-        return;
-      }
-      const checkpointAtStart = checkpoint;
-      const seconds = Math.min(120, Math.floor((Date.now() - checkpointAtStart) / 1000));
-      if (seconds < 1) return;
-      busy = true;
-      try {
-        const activeResource = courseRef.current?.activeResourceId ?? null;
-        // Credit time to the section the active resource belongs to (if any), so section
-        // progress and section-level required time are tracked correctly.
-        let subsectionSlug = null;
-        if (activeResource != null && courseRef.current?.sections) {
-          for (const section of courseRef.current.sections) {
-            if ((section.resources || []).some((resource) => resource.id === activeResource)) {
-              subsectionSlug = section.slug;
-              break;
-            }
-          }
-        }
-        const saved = await recordTime(course.slug, seconds, subsectionSlug, activeResource);
-        if (active) {
-          setCourse((current) => current ? {
-            ...current,
-            progressSeconds: saved.courseSeconds,
-            timeCompleted: saved.timeCompleted,
-            testPassed: saved.testPassed,
-            isCompleted: saved.courseCompleted,
-          } : current);
-        }
-        if (checkpoint === checkpointAtStart) checkpoint = checkpointAtStart + seconds * 1000;
-      } catch {
-        // Keep the local interval and retry on the next heartbeat.
-      } finally {
-        busy = false;
-      }
-    };
-
-    const interval = window.setInterval(() => flush(false), 60000);
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") flush(true);
-      else checkpoint = Date.now();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      active = false;
-      window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [course?.slug]);
-
-  const setActiveResource = (resourceId) => {
-    setCourse((current) => current ? { ...current, activeResourceId: resourceId } : current);
-  };
-
-  // Track the most-visible resource so the heartbeat credits per-resource time (needed for
-  // the admin-set required time that unlocks the next resource in sequence).
-  useEffect(() => {
-    if (!course?.slug) return undefined;
-    const nodes = Array.from(document.querySelectorAll("[data-resource-id]"));
-    if (!nodes.length) return undefined;
-    const visible = new Map();
+    visibleResources.current.clear();
+    if (loading || !course?.slug || typeof IntersectionObserver === "undefined") return undefined;
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
-        const id = Number(entry.target.getAttribute("data-resource-id"));
-        if (entry.isIntersecting) visible.set(id, entry.intersectionRatio);
-        else visible.delete(id);
+        const id = entry.target.getAttribute("data-resource-id");
+        if (entry.isIntersecting && entry.intersectionRatio > 0) visibleResources.current.set(id, entry.intersectionRatio);
+        else visibleResources.current.delete(id);
       }
-      let bestId = null;
-      let bestRatio = 0;
-      visible.forEach((ratio, id) => { if (ratio > bestRatio) { bestRatio = ratio; bestId = id; } });
-      if (bestId !== null && bestId !== courseRef.current?.activeResourceId) {
-        setActiveResource(bestId);
+    }, { threshold: [0, 0.1, 0.25, 0.5, 0.75, 1] });
+    document.querySelectorAll('[data-resource-id][data-resource-unlocked="true"]').forEach((node) => observer.observe(node));
+    return () => {
+      observer.disconnect();
+      visibleResources.current.clear();
+    };
+  }, [course?.slug, resourceSignature, loading]);
+
+  // This is the page's only heartbeat. A second PDF timer used to compete with it for
+  // the same elapsed seconds. Attribute each visible interval once and flush on a scope change.
+  useEffect(() => {
+    if (loading || !course?.slug || isAdmin) return undefined;
+    const courseSlug = course.slug;
+    const userId = getCurrentUser()?.id;
+    let mounted = true;
+    let lastTick = performance.now();
+    let segment = null;
+    const queue = [];
+    let sending = false;
+
+    const scope = () => {
+      const current = courseRef.current;
+      if (!current || current.slug !== courseSlug || document.visibilityState !== "visible") return null;
+      const candidates = [
+        ...current.resources.map((resource) => ({ resource, section: null })),
+        ...current.sections.flatMap((section) => section.resources.map((resource) => ({ resource, section }))),
+      ].filter(({ resource }) => resource.isUnlocked !== false && visibleResources.current.has(String(resource.id)));
+      candidates.sort((left, right) => (visibleResources.current.get(String(right.resource.id)) || 0) - (visibleResources.current.get(String(left.resource.id)) || 0));
+      const selected = candidates[0];
+      if (!selected) return { key: "course", resourceId: null, sectionSlug: null };
+      const { resource, section } = selected;
+      const id = String(resource.id);
+      if (resource.type === "pdf" && !readyResources.current.get(id)) return null;
+      if (resource.type === "video" && !playingVideos.current.has(id)) return null;
+      return { key: `resource:${id}`, resourceId: resource.id, sectionSlug: section?.slug || null };
+    };
+
+    const send = async () => {
+      if (sending) return;
+      sending = true;
+      try {
+        while (queue.length) {
+          const pending = queue.shift();
+          if (getCurrentUser()?.id !== userId) continue;
+          const controller = new AbortController();
+          const timeout = window.setTimeout(() => controller.abort(), 20000);
+          try {
+            const saved = await recordTime(courseSlug, pending.seconds, pending.sectionSlug, pending.resourceId, { keepalive: true, signal: controller.signal });
+            if (mounted) {
+              const shouldRefresh = needsTrainingRefresh(courseRef.current, saved);
+              setCourse((current) => applyTrainingHeartbeat(current, saved));
+              setProgressError("");
+              if (shouldRefresh) void refreshCourse();
+            }
+          } catch {
+            // A lost response may already have been saved: never replay that interval.
+            if (mounted) setProgressError("Some learning time could not be saved. Check your connection; new activity will continue saving automatically.");
+          } finally {
+            window.clearTimeout(timeout);
+          }
+        }
+      } finally {
+        sending = false;
       }
-    }, { threshold: [0.25, 0.5, 0.75] });
-    nodes.forEach((node) => observer.observe(node));
-    return () => observer.disconnect();
-  }, [course?.slug, course?.sections, course?.subsections, course?.resources]);
+    };
+
+    const enqueue = (keepFraction = false) => {
+      if (!segment) return;
+      const seconds = Math.min(120, Math.floor(segment.seconds));
+      if (seconds > 0) queue.push({ ...segment, seconds });
+      segment = keepFraction ? { ...segment, seconds: segment.seconds - seconds } : null;
+      if (queue.length) void send();
+    };
+
+    const tick = () => {
+      const now = performance.now();
+      // Do not backfill background throttling, suspended tabs or long inactive gaps.
+      const elapsed = Math.max(0, Math.min(2, (now - lastTick) / 1000));
+      lastTick = now;
+      const active = scope();
+      if (!active) { enqueue(); return; }
+      if (segment && segment.key !== active.key) enqueue();
+      segment ||= { ...active, seconds: 0 };
+      segment.seconds += elapsed;
+      if (segment.seconds >= 15) enqueue(true);
+    };
+
+    const onVisibility = () => {
+      lastTick = performance.now();
+      if (document.visibilityState !== "visible") enqueue();
+    };
+    const onPageHide = () => enqueue();
+    const timer = window.setInterval(tick, 1000);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      mounted = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+      enqueue();
+    };
+  }, [course?.slug, isAdmin, refreshCourse, loading]);
 
   const onTestCompleted = (result) => {
     setCourse((current) => current ? {
@@ -559,13 +648,14 @@ function CourseView({ slug }) {
       isCompleted: result.courseCompleted,
     } : current);
     window.dispatchEvent(new CustomEvent("zd:progress-change", { detail: result }));
+    void refreshCourse();
   };
 
   if (loading) return <div className="mx-auto min-h-[55vh] max-w-5xl px-4 py-20 text-center text-sm font-semibold text-slate-500">Loading training...</div>;
   if (!course) return <section className="mx-auto max-w-4xl px-4 py-12"><div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800" role="alert">{error || "Training not found."}</div><Link href="/training" className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white/80 px-4 py-2.5 text-sm font-semibold text-slate-700"><ArrowLeft size={15} /> Back to training</Link></section>;
 
-  const targetMinutes = Math.max(1, Number(course.estimatedMinutes || 1));
-  const progressPercent = Math.min(100, Math.round((Number(course.progressSeconds || 0) / (targetMinutes * 60)) * 100));
+  const targetMinutes = Math.max(0, Number(course.estimatedMinutes || 0));
+  const progressPercent = targetMinutes === 0 ? 100 : Math.min(100, Math.round((Number(course.progressSeconds || 0) / (targetMinutes * 60)) * 100));
   const sections = course.sections || course.subsections || [];
   const moduleResources = course.resources || [];
 
@@ -592,6 +682,8 @@ function CourseView({ slug }) {
 
       {error && <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm font-medium text-amber-800" role="status">{error}</div>}
 
+      {progressError && <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-800" role="status">{progressError}</div>}
+
       {/* User-facing progress graph: per-resource completion across the module */}
       {!isAdmin && allResources.length > 0 && (
         <section className="mt-6 rounded-2xl border border-white/80 bg-white/80 p-5 shadow-lg shadow-blue-950/5 backdrop-blur">
@@ -607,16 +699,16 @@ function CourseView({ slug }) {
         </section>
       )}
 
-      {sections.length > 0 && <section className="mt-8 space-y-4" aria-label="Training sections">{sections.map((section) => <article key={section.id || section.slug} className="space-y-4"><SectionContent section={section} />{section.resources?.length > 0 && <ResourceSequence resources={section.resources} course={course} isAdmin={isAdmin} onActiveResourceChange={setActiveResource} />}</article>)}</section>}
+      {sections.length > 0 && <section className="mt-8 space-y-4" aria-label="Training sections">{sections.map((section) => <article key={section.id || section.slug} className="space-y-4"><SectionContent section={section} />{section.resources?.length > 0 && <ResourceSequence resources={section.resources} course={course} isAdmin={isAdmin} onReadyChange={onResourceReady} onTestCompleted={onTestCompleted} />}</article>)}</section>}
       {!sections.length && course.overview && <section className="mt-8"><SectionContent section={{ title: "Module overview", content: course.overview, sectionType: "paragraph" }} /></section>}
-      {moduleResources.length > 0 && <section className="mt-8"><div className="mb-4"><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Ordered learning materials</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">{course.title} resources</h2></div><ResourceSequence resources={moduleResources} course={course} isAdmin={isAdmin} onActiveResourceChange={setActiveResource} /></section>}
+      {moduleResources.length > 0 && <section className="mt-8"><div className="mb-4"><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Ordered learning materials</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">{course.title} resources</h2></div><ResourceSequence resources={moduleResources} course={course} isAdmin={isAdmin} onReadyChange={onResourceReady} onTestCompleted={onTestCompleted} /></section>}
 
       <TrainingTest key={`${course.slug}-${course.test?.id || "none"}`} course={course} onCompleted={onTestCompleted} />
 
       {course.finalTest && (
         <section className="mt-9 rounded-2xl border border-white/80 bg-white/85 p-5 shadow-xl shadow-blue-950/5 backdrop-blur sm:p-7">
           <p className="text-xs font-bold uppercase tracking-[0.16em] text-cyan-700">Capstone · after all modules</p>
-          <TestRunner test={course.finalTest} courseSlug={course.slug} />
+          <TestRunner test={course.finalTest} courseSlug={course.slug} onCompleted={onTestCompleted} compact />
         </section>
       )}
 

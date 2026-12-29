@@ -1,124 +1,85 @@
 # Zameen Dost Training Portal
 
-A full-stack training and application portal. The frontend uses **Next.js 15 App Router**, JavaScript/JSX, React function components and hooks, Tailwind CSS v4, and Lucide icons. The backend is a **Laravel 11 JSON API** with Sanctum bearer-token authentication and **XAMPP MySQL/MariaDB** persistence.
+Next.js 15 / React 19 frontend for Zameen Dost's Laravel 12 training API. Frontend and backend are separate repositories and deployments.
 
-## What is included
+**Matching backend release: `2026-12-29-lms-reliability`.** The backend repository contains the complete deployment checklist at `docs/LMS_RELIABILITY_DEPLOYMENT.md`.
 
-- Account registration and login backed by Laravel; training and application pages require login.
-- Admin-only workspace protected in the interface and by server-side role middleware.
-- Five seeded trainings in the required sequence: About Job, Short MBA in Real Estate, Our Projects, SOPs and KPIs, and Digital Tools Training.
-- Sequential course unlocking, account-level training-time tracking, and configurable course and subsection time targets.
-- Editable training hero headings/descriptions, course text, and ordered video, PDF, and image resources.
-- Applications with a generated training-content test or an explicit “apply without test” choice; test choice/status, results, and each applicant’s total training time are visible to admins.
-- Admin tools to regenerate, edit, or manually create tests and questions.
+## Existing production installation
 
-## Requirements
+Preserve the existing backend database, uploads, `.env` and application key. This frontend release requires no database migration, seeder, schema import or account reset. Database initialization and bootstrap credentials are deliberately not part of this frontend README.
 
-- XAMPP with MySQL/MariaDB enabled.
-- PHP 8.2+ with `pdo_mysql`, `mbstring`, `openssl`, `fileinfo`, and `zip` enabled.
-- Composer 2.
-- Node.js 20+ and npm.
+Deploy the matching backend first and verify its read-only `GET /api/health` response. The expected release marker is `2026-12-29-lms-reliability`. Backend installation and schema readiness are handled through its own repository; do not run database commands from the frontend deployment.
 
-Start MySQL from the XAMPP Control Panel. Apache is optional when using Laravel’s built-in development server below.
+## Requirements and build
 
-## Database setup — recommended Laravel-migrations path
+Use Node.js **20.9 or newer** and npm. In the frontend hosting/build settings, configure:
 
-1. In phpMyAdmin, open **SQL** and run [`backend/database/create_database.sql`](backend/database/create_database.sql). This creates the empty `zameen_dost_portal` database.
-2. In a terminal, enter the backend folder, install Laravel dependencies, and copy the environment template:
-
-   ```bash
-   cd backend
-   composer install
-   cp .env.example .env
-   ```
-
-   On Windows Command Prompt use `copy .env.example .env`; in PowerShell use `Copy-Item .env.example .env`.
-
-3. Edit `backend/.env` and configure the database connection. For a default local XAMPP install, these values are usually:
-
-   ```dotenv
-   DB_CONNECTION=mysql
-   DB_HOST=127.0.0.1
-   DB_PORT=3306
-   DB_DATABASE=zameen_dost_portal
-   DB_USERNAME=root
-   DB_PASSWORD=
-   ```
-
-   If your XAMPP MySQL root account has a password or uses another port, set the matching values. Before seeding, replace `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and `ADMIN_NAME` in `backend/.env` with your own admin credentials.
-
-4. Still in `backend/`, create the Laravel application key, build the schema, seed the admin and training courses, and expose uploaded files:
-
-   ```bash
-   php artisan key:generate
-   php artisan migrate --seed
-   php artisan storage:link
-   ```
-
-   The migration files under `backend/database/migrations/` are the canonical table schema. The seeders create the five courses and the configurable bootstrap admin. If PHP is not on your Windows PATH, run the commands using XAMPP’s PHP executable, for example `C:\xampp\php\php.exe artisan migrate --seed`.
-
-### Alternative: import the complete SQL schema
-
-For a direct phpMyAdmin schema import, run [`backend/database/xampp_schema.sql`](backend/database/xampp_schema.sql) instead of `create_database.sql`. It creates all tables and records the matching migrations as applied. Then, from `backend/`, run:
-
-```bash
-composer install
-php artisan key:generate
-php artisan db:seed
-php artisan storage:link
+```dotenv
+LARAVEL_API_ORIGIN=https://api.zameendost.online
 ```
 
-Use this alternative only for a **new, empty database**. Do not import both SQL files. For future schema changes, continue using Laravel migrations.
+Then build the approved frontend revision with its committed lock file:
 
-## Configure and run the portal
-
-1. Start Laravel from `backend/`:
-
-   ```bash
-   php artisan serve --host=127.0.0.1 --port=8000
-   ```
-
-2. In another terminal, from the project root, copy `.env.local.example` to `.env.local` (Windows Command Prompt: `copy .env.local.example .env.local`; PowerShell: `Copy-Item .env.local.example .env.local`) and set `LARAVEL_API_ORIGIN` to the Laravel server origin. The default is:
-
-   ```dotenv
-   LARAVEL_API_ORIGIN=http://127.0.0.1:8000
-   ```
-
-   Next.js proxies `/api/*` and `/storage/*` to this origin. If you use an Apache virtual host or a different port for Laravel, set the origin accordingly and restart Next.js.
-
-3. Install and start the frontend from the project root:
-
-   ```bash
-   npm install
-   npm run dev
-   ```
-
-4. Open `http://localhost:3000`. Create a regular account from **Sign up**, or sign in using the bootstrap admin credentials you configured in `backend/.env`.
-
-## Production API routing
-
-The frontend proxies `/api/*` and `/storage/*` through Next.js to the Laravel API. The production default is `https://api.zameendost.online`; set `LARAVEL_API_ORIGIN` to that value in the frontend hosting/build settings before building or restarting the Next.js server. Local development should keep `LARAVEL_API_ORIGIN=http://127.0.0.1:8000` in `.env.local`. These rewrites require the Next.js server runtime; a static-file-only deployment will not execute them.
-
-The Laravel API CORS configuration allows `https://zameendost.online`. Its login endpoint is `POST /api/auth/login`; `/login` is the frontend page, not a Laravel API route.
-
-## Bootstrap admin credentials
-
-For development only, the seed configuration defaults to:
-
-- Email: `raosaif1@gmail.com`
-- Password: `Zm@2812`
-
-These values are configurable through `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and `ADMIN_NAME` in `backend/.env`. **Change them to a strong, unique password before seeding or exposing the portal beyond local development.** Running the admin seeder again applies the configured values to that account.
-
-## Uploads and PHP limits
-
-PDFs and images are stored under `backend/storage/app/public/training`. The admin editor accepts files up to 10 MB; if uploads fail, check PHP’s `upload_max_filesize` and `post_max_size` in the active XAMPP `php.ini`, then restart Apache/PHP. The `storage:link` command makes those files available through Laravel’s `/storage` path.
-
-## Checks
-
-```bash
-npm run lint
+```sh
+npm ci
 npm run build
 ```
 
-The Laravel API requires the PHP/Composer and XAMPP prerequisites above. The browser never uses MySQL directly; the Next.js UI communicates with Laravel’s authenticated API.
+Restart the existing Node application with its configured port and the `npm run start` start command. Keep existing hosting environment settings; do not replace a live environment file with an example.
+
+The install and prebuild scripts synchronize the PDF.js worker, character maps and standard fonts from the installed PDF.js package. Deploy the generated assets with the same build. A worker copied from a different PDF.js version can break rendering.
+
+## API and media routing
+
+Next.js proxies `/api/*` and `/storage/*` to `LARAVEL_API_ORIGIN`. Set this variable before building and starting the application. The production backend is `https://api.zameendost.online`; the frontend is `https://zameendost.online`.
+
+A Next.js server runtime is required. Uploading static files alone will not execute the API/media rewrites. After deployment, this read-only check should reach the matching backend through the frontend:
+
+```sh
+curl --fail --silent --show-error https://zameendost.online/api/health
+```
+
+The public readiness response includes only status and release. If it returns 503, use `php artisan portal:health` in the backend environment for the specific readiness failures. Health checks do not repair the database or validate an AI provider account.
+
+## Local development
+
+Use a separate development backend and disposable data. Preserve any existing `.env.local`; create one only if absent, with the development backend origin:
+
+```dotenv
+LARAVEL_API_ORIGIN=http://127.0.0.1:8000
+```
+
+```sh
+npm ci
+npm run dev
+```
+
+Open `http://localhost:3000` and use accounts belonging to that development backend. Do not use a production database or publish development credentials. The backend project owns its own local environment and schema setup.
+
+## Verification
+
+```sh
+npm run lint
+npm run test:unit
+npm run build
+```
+
+Browser checks use Playwright in an environment that supports Chromium:
+
+```sh
+npx playwright install chromium
+npm run test
+```
+
+The browser test configuration uses a local server and intercepted API requests; its fallback API origin cannot reach production. ReactDOM/jsdom regression tests cover form events, assessment review, frozen answers, PDF lifecycle integration and single-owner progress timing. These tests do not replace a staged browser smoke test with the intended deployment environment.
+
+## Learner and administrator behavior
+
+- Role forms preserve validation errors and allow clearing section assignments.
+- The course page owns one heartbeat. PDF time depends on a visible, successfully rendered page; video time depends on visible playback. Resource progress refreshes when an item unlocks.
+- Module, PDF/video/image resource and final assessments use the same submission/review interface. One-time answer locking begins after the first submitted attempt, not the first click.
+- Historical results are displayed from saved snapshots. Existing passes and progress are retained.
+- AI generation uses actual uploaded PDF text or supplied video transcripts/captions. Scanned PDFs need OCR before generation. AI tests are created as drafts and must be reviewed and explicitly published.
+- Provider configuration belongs only in the backend environment. Never expose an API key through a browser-visible variable.
+
+For rollback, redeploy the recorded previous frontend revision and its matching backend code/dependencies, rebuild and restart the application, and preserve the existing database and uploads. Follow the backend deployment checklist for the complete code-only rollback procedure.

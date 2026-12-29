@@ -16,7 +16,7 @@ import { getCurrentUser, selectRole } from "@/lib/auth";
  *  - Opens on click; closes on outside-click or Escape.
  *  - Searchable by role name (case-insensitive).
  *  - Selecting a role calls the backend and updates the session.
- *  - "No restriction" clears the selected role.
+ *  - "All assigned roles" clears the filter without granting additional access.
  *  - Loading and error states are explicit; errors never crash the page.
  */
 export default function RolePicker({ user = getCurrentUser(), onSelected }) {
@@ -26,6 +26,7 @@ export default function RolePicker({ user = getCurrentUser(), onSelected }) {
   const [error, setError] = useState("");
   const containerRef = useRef(null);
   const inputRef = useRef(null);
+  const selectingRef = useRef(false);
 
   // Close on outside click.
   useEffect(() => {
@@ -56,9 +57,11 @@ export default function RolePicker({ user = getCurrentUser(), onSelected }) {
   const rawRoles = user?.roles;
   const roles = Array.isArray(rawRoles)
     ? rawRoles
-        .filter((role) => role && typeof role === "object")
+        .filter((role) => role && typeof role === "object"
+          && (typeof role.id === "number" || (typeof role.id === "string" && /^\d+$/.test(role.id)))
+          && Number.isSafeInteger(Number(role.id)) && Number(role.id) > 0)
         .map((role) => ({
-          id: role.id,
+          id: Number(role.id),
           name: typeof role.name === "string" ? role.name : "Untitled role",
           slug: role.slug,
         }))
@@ -77,10 +80,10 @@ export default function RolePicker({ user = getCurrentUser(), onSelected }) {
           </span>
           <div className="min-w-0 flex-1">
             <p className="text-xs font-bold uppercase tracking-[0.16em] text-amber-700">Role selection</p>
-            <h2 className="mt-1 text-lg font-black text-slate-950">Role section is not ready yet</h2>
+            <h2 className="mt-1 text-lg font-black text-slate-950">No training roles assigned</h2>
             <p className="mt-1 text-sm leading-6 text-slate-600">
-              Your account has roles assigned, but the role tables are not set up on the server yet. Run the
-              database migration, then refresh this page to choose your role.
+              You can access training available to all learners. Ask your administrator to assign a role
+              if you need additional training.
             </p>
           </div>
         </div>
@@ -98,6 +101,8 @@ export default function RolePicker({ user = getCurrentUser(), onSelected }) {
     : roles;
 
   async function choose(role) {
+    if (selectingRef.current) return;
+    selectingRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -112,11 +117,14 @@ export default function RolePicker({ user = getCurrentUser(), onSelected }) {
     } catch (requestError) {
       setError(requestError?.message || "Could not select that role.");
     } finally {
+      selectingRef.current = false;
       setBusy(false);
     }
   }
 
   async function clearRole() {
+    if (selectingRef.current) return;
+    selectingRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -131,6 +139,7 @@ export default function RolePicker({ user = getCurrentUser(), onSelected }) {
     } catch (requestError) {
       setError(requestError?.message || "Could not clear the role.");
     } finally {
+      selectingRef.current = false;
       setBusy(false);
     }
   }
@@ -144,10 +153,10 @@ export default function RolePicker({ user = getCurrentUser(), onSelected }) {
         <div className="min-w-0 flex-1">
           <p className="text-xs font-bold uppercase tracking-[0.16em] text-indigo-700">Choose your role</p>
           <h2 className="mt-1 text-lg font-black text-slate-950">
-            {selectedRole ? `Active role: ${selectedRole.name}` : "Select the role you're training as"}
+            {selectedRole ? `Active role: ${selectedRole.name}` : "Training for all your assigned roles"}
           </h2>
           <p className="mt-1 text-sm leading-6 text-slate-600">
-            Your role determines which modules, sections, and documents are available to you. You can change it anytime.
+            Choose a role to focus your training, or show training for all roles assigned to your account.
           </p>
         </div>
       </div>
@@ -176,7 +185,7 @@ export default function RolePicker({ user = getCurrentUser(), onSelected }) {
               <UserCog size={16} className="shrink-0 text-slate-400" />
             )}
             <span className={`truncate ${selectedRole ? "text-slate-800" : "text-slate-400"}`}>
-              {selectedRole ? selectedRole.name : "Select a role…"}
+              {selectedRole ? selectedRole.name : "All assigned roles"}
             </span>
           </span>
           <ChevronDown size={18} className={`shrink-0 text-slate-400 transition ${open ? "rotate-180" : ""}`} />
@@ -235,7 +244,7 @@ export default function RolePicker({ user = getCurrentUser(), onSelected }) {
                 disabled={busy || !selectedRole}
                 className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold text-slate-500 transition hover:bg-slate-50 disabled:opacity-40"
               >
-                <ShieldCheck size={15} /> No restriction
+                <ShieldCheck size={15} /> All assigned roles
                 {selectedRole && <X size={14} className="ml-auto" />}
               </button>
             </div>
