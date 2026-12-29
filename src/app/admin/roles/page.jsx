@@ -43,7 +43,7 @@ function RoleCard({ role, allSections, onMessage, onChanged }) {
 
   useEffect(() => {
     setSelectedSections(new Set(roleSections.map((s) => s.id)));
-  }, [role]);
+  }, [roleSections]);
 
   function toggleSection(id) {
     setSelectedSections((current) => {

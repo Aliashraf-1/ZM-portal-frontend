@@ -202,6 +202,7 @@ function ImportPdfPanel({ moduleId, tests, setTests, onMessage }) {
       return;
     }
     // Append the imported questions to the target test's existing questions.
+    // Preserve answer_determined so the admin knows which answers need review.
     const baseSort = (target.questions || []).length;
     const newQuestions = imported.map((q, i) => ({
       id: `import-${Date.now()}-${i}`,
@@ -209,6 +210,7 @@ function ImportPdfPanel({ moduleId, tests, setTests, onMessage }) {
       question_type: q.question_type,
       options: q.options,
       correct_answer: q.correct_answer,
+      answer_determined: q.answer_determined,
       points: 1,
       sort_order: baseSort + i + 1,
     }));
@@ -263,6 +265,9 @@ function ImportPdfPanel({ moduleId, tests, setTests, onMessage }) {
                   <p className="text-xs font-bold text-slate-700">{i + 1}. {q.question}</p>
                   <p className="mt-1 text-[11px] text-slate-500">
                     {q.question_type === "true_false" ? "True / False" : (q.options || []).join(" · ")}
+                  </p>
+                  <p className={`mt-1 text-[10px] font-bold ${q.answer_determined ? "text-emerald-600" : "text-amber-600"}`}>
+                    {q.answer_determined ? `Answer detected: ${q.correct_answer}` : "Answer not detected — review and set before saving"}
                   </p>
                 </div>
               ))}
@@ -336,7 +341,7 @@ export default function TrainingEditor({ identifier }) {
   const [saving, setSaving] = useState(false);
   const [testBusy, setTestBusy] = useState(false);
   const [editingTestId, setEditingTestId] = useState(null);
-  const [newTest, setNewTest] = useState({ title: "", description: "", pass_percentage: 70, placement_type: "module", resource_id: "" });
+  const [newTest, setNewTest] = useState({ title: "", description: "", pass_percentage: 70, placement_type: "module", resource_id: "", answer_lock_mode: "changeable" });
 
   const showMessage = useCallback((message, isError = false) => { setNotice(message); setNoticeError(isError); }, []);
 
@@ -350,7 +355,7 @@ export default function TrainingEditor({ identifier }) {
       setSections(item.sections || []);
       setResources(allResources);
       setTests(testData.tests || []);
-      setNewTest({ title: `${item.title} test`, description: "", pass_percentage: 70, placement_type: "module", resource_id: "" });
+      setNewTest({ title: `${item.title} test`, description: "", pass_percentage: 70, placement_type: "module", resource_id: "", answer_lock_mode: "changeable" });
     } catch (requestError) { setError(requestError.message || "Could not load the training editor."); }
     finally { setLoading(false); }
   }, [identifier]);
@@ -374,6 +379,7 @@ export default function TrainingEditor({ identifier }) {
     setTestBusy(true); showMessage("");
     try {
       const payload = { title: editing.title, description: editing.description, pass_percentage: Number(editing.pass_percentage) || 70 };
+      if (editing.answer_lock_mode) payload.answer_lock_mode = editing.answer_lock_mode;
       if (editing.placement_type) payload.placement_type = editing.placement_type;
       if (editing.placement_type === "resource") payload.resource_id = editing.resource_id ? Number(editing.resource_id) : null;
       if (editing.placement_type !== "resource") payload.resource_id = null;
@@ -394,7 +400,7 @@ export default function TrainingEditor({ identifier }) {
       if (newTest.placement_type === "resource") payload.resource_id = newTest.resource_id ? Number(newTest.resource_id) : null;
       const created = await createAdminTrainingTest(module.id, payload);
       setTests((current) => [...current, created]);
-      setNewTest({ title: `${module.title} test`, description: "", pass_percentage: 70, placement_type: "module", resource_id: "" });
+      setNewTest({ title: `${module.title} test`, description: "", pass_percentage: 70, placement_type: "module", resource_id: "", answer_lock_mode: "changeable" });
       showMessage("Test created. Add questions below.");
     } catch (requestError) { showMessage(requestError.message || "Could not create the test.", true); }
     finally { setTestBusy(false); }
@@ -411,10 +417,11 @@ export default function TrainingEditor({ identifier }) {
         question_type: "multiple_choice",
         pass_percentage: Number(newTest.pass_percentage) || 70,
       };
+      if (newTest.answer_lock_mode) payload.answer_lock_mode = newTest.answer_lock_mode;
       if (newTest.placement_type === "resource") payload.resource_id = newTest.resource_id ? Number(newTest.resource_id) : null;
       const created = await generateAdminTrainingTest(module.id, payload);
       setTests((current) => [...current, created]);
-      setNewTest({ title: `${module.title} test`, description: "", pass_percentage: 70, placement_type: "module", resource_id: "" });
+      setNewTest({ title: `${module.title} test`, description: "", pass_percentage: 70, placement_type: "module", resource_id: "", answer_lock_mode: "changeable" });
       showMessage("Test generated from this module's content. Review the questions below.");
     } catch (requestError) { showMessage(requestError.message || "Could not generate the test.", true); }
     finally { setTestBusy(false); }
@@ -458,6 +465,7 @@ export default function TrainingEditor({ identifier }) {
         <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Description (optional)</span><textarea rows={3} value={newTest.description} onChange={(event) => updateFromEvent(event, setNewTest, "description")} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm leading-6" /></label>
         <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Placement</span><select value={newTest.placement_type} onChange={(event) => setNewTest((current) => ({ ...current, placement_type: event.currentTarget.value, resource_id: "" }))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="module">After this module</option><option value="final">After all modules</option><option value="resource">After a specific video / PDF</option></select></label>
         <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Pass percentage</span><input type="number" required min="1" max="100" value={newTest.pass_percentage} onChange={(event) => updateFromEvent(event, setNewTest, "pass_percentage", (value) => Number(value) || 70)} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" /></label>
+        <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Answer selection</span><select value={newTest.answer_lock_mode || "changeable"} onChange={(event) => setNewTest((current) => ({ ...current, answer_lock_mode: event.currentTarget.value }))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="changeable">Changeable (until submit)</option><option value="lock">One-time selection (locked)</option></select></label>
         {newTest.placement_type === "resource" && <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Choose the video or PDF this test appears after</span><select value={newTest.resource_id} onChange={(event) => setNewTest((current) => ({ ...current, resource_id: event.currentTarget.value }))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="">Select a resource...</option>{resources.filter((r) => r.type !== "image").map((r) => <option key={r.id} value={r.id}>{r.title} ({r.type})</option>)}</select></label>}
         <div className="mt-auto flex flex-wrap gap-2"><button type="submit" disabled={testBusy} className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50"><Plus size={16} /> Create test</button><button type="button" onClick={generateTest} disabled={testBusy} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-5 py-2.5 text-sm font-bold text-violet-700 disabled:opacity-50" title="Auto-generate questions from this module's content (needs an AI API key on the backend)"><Sparkles size={16} /> Generate with AI</button></div>
       </form>
@@ -472,6 +480,7 @@ export default function TrainingEditor({ identifier }) {
           <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Description</span><textarea rows={3} value={test.description || ""} onChange={(event) => setTests((current) => current.map((t) => t.id === test.id ? { ...t, description: event.currentTarget.value } : t))} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm leading-6" /></label>
           <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Placement</span><select value={test.placement_type} disabled={test.placement_type === "module"} onChange={(event) => setTests((current) => current.map((t) => t.id === test.id ? { ...t, placement_type: event.currentTarget.value, resource_id: event.currentTarget.value === "resource" ? (t.resource_id || "") : null } : t))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="module">After this module</option><option value="final">After all modules</option><option value="resource">After a specific video / PDF</option></select></label>
           <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Pass percentage</span><input type="number" required min="1" max="100" value={test.pass_percentage} onChange={(event) => setTests((current) => current.map((t) => t.id === test.id ? { ...t, pass_percentage: Number(event.currentTarget.value) || 1 } : t))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" /></label>
+          <label className="block"><span className="mb-1.5 block text-xs font-bold text-slate-600">Answer selection</span><select value={test.answer_lock_mode || "changeable"} onChange={(event) => setTests((current) => current.map((t) => t.id === test.id ? { ...t, answer_lock_mode: event.currentTarget.value } : t))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="changeable">Changeable (until submit)</option><option value="lock">One-time selection (locked)</option></select></label>
           {test.placement_type === "resource" && <label className="block sm:col-span-2"><span className="mb-1.5 block text-xs font-bold text-slate-600">Appears after</span><select value={test.resource_id || ""} onChange={(event) => setTests((current) => current.map((t) => t.id === test.id ? { ...t, resource_id: event.currentTarget.value ? Number(event.currentTarget.value) : null } : t))} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="">Select a resource...</option>{resources.filter((r) => r.type !== "image").map((r) => <option key={r.id} value={r.id}>{r.title} ({r.type})</option>)}</select></label>}
           <div className="flex flex-wrap items-end justify-between gap-2 sm:col-span-2"><div className="flex gap-2"><button type="submit" disabled={testBusy} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"><Save size={15} /> Save test</button><button type="button" onClick={() => removeTest(test)} disabled={testBusy} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-700 disabled:opacity-50"><Trash2 size={15} /> Delete</button></div></div>
         </form>

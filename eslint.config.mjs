@@ -23,5 +23,5 @@ export default defineConfig([
       "no-undef": "error",
     },
   },
-  globalIgnores([".next/**", "out/**", "build/**", "node_modules/**"]),
+  globalIgnores([".next/**", "out/**", "build/**", "node_modules/**", "public/pdfjs/**"]),
 ]);

@@ -34,6 +34,20 @@ export async function submitTrainingTestById(testId, answers) {
   });
 }
 
+/**
+ * Fetch the learner's locked answers for a test (#5). When the test is
+ * configured for one-time selection, any answer already submitted in a
+ * previous attempt is frozen and cannot be changed. The backend enforces the
+ * lock; this feeds the UI so locked answers render as permanently selected.
+ */
+export async function getLockedAnswers(testId) {
+  const response = await apiRequest(`training/tests/${encodeURIComponent(testId)}/locked-answers`);
+  return {
+    locked: Boolean(response.locked),
+    lockedAnswers: response.lockedAnswers || {},
+  };
+}
+
 function normalizeLegacyCourse(course, quiz = null) {
   const sections = (course.subsections || []).map((section) => ({
     id: section.id,

@@ -60,6 +60,13 @@ body {
     var(--zd-bg);
 }
 
+/* Urdu typography for translated content (RTL, Nastaliq script). */
+.urdu-text {
+  font-family: var(--font-urdu, "Noto Nastaliq Urdu", "Scheherazade New", "Arial", serif);
+  direction: rtl;
+  text-align: right;
+}
+
 button,
 input,
 select,

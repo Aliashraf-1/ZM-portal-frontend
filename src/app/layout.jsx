@@ -1,6 +1,14 @@
 import "./globals.css";
+import { Noto_Nastaliq_Urdu } from "next/font/google";
 import AuthBootstrap from "@/components/AuthBootstrap";
 import Navbar from "@/components/Navbar";
+
+const notoUrdu = Noto_Nastaliq_Urdu({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  display: "swap",
+  variable: "--font-urdu",
+});
 
 export const metadata = {
   title: {
@@ -15,7 +23,7 @@ const themeScript = `(function(){try{var t=localStorage.getItem('zd_theme');if(t
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" suppressHydrationWarning className={notoUrdu.variable}>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
