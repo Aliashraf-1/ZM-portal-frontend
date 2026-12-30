@@ -254,64 +254,104 @@ function makeUploadId() {
   });
 }
 
-export async function uploadTrainingResource({ moduleId, file, type, title, sectionId = null, durationMinutes = null, requiredMinutes = null, onProgress = () => {} }) {
+export async function getUploadReceipt(moduleId, requestId, token = getApiToken()) {
+  assertUploadSession(token);
+  try {
+    const response = await apiRequest(
+      'admin/training-modules/' + encodeURIComponent(moduleId) + '/uploads/' + encodeURIComponent(requestId),
+      { auth: token, timeoutMs: 15000 }
+    );
+    assertUploadSession(token);
+    const resource = uploadedResource(response);
+    if (Number(resource.module_id) !== Number(moduleId)) throw new Error("The upload receipt did not match this module.");
+    return resource;
+  } catch (error) {
+    assertUploadSession(token);
+    if (error.status === 404) return null;
+    throw error;
+  }
+}
+
+export async function uploadTrainingResource({ moduleId, file, type, title, sectionId = null, durationMinutes = null, requiredMinutes = null, uploadId = null, onReference = () => {}, onProgress = () => {} }) {
   if (!file) throw new Error("Choose a file before uploading.");
   if (!Number.isFinite(file.size) || file.size < 1 || file.size > 2147483648) throw new Error("Choose a non-empty file no larger than 2048 MB.");
-  const requestId = makeUploadId();
+  const requestId = uploadId || makeUploadId();
   const token = getApiToken();
   assertUploadSession(token);
   const details = { type, title: title || file.name.replace(/\.[^.]+$/, ""), section_id: sectionId || "", duration_minutes: durationMinutes || "", required_minutes: requiredMinutes ?? "" };
-
-  if (file.size <= 8 * 1024 * 1024) {
-    const form = new FormData();
-    Object.entries(details).forEach(([key, value]) => { if (value !== "") form.append(key, String(value)); });
-    form.append("file", file, file.name);
-    const response = await xhrRequest(`admin/training-modules/${moduleId}/resources/upload`, form, (loaded, total) => onProgress(Math.min(99, Math.round((loaded / total) * 100))), token, requestId);
+  onReference(requestId);
+  let finalRequestStarted = false;
+  try {
+    let response;
+    if (file.size <= 8 * 1024 * 1024) {
+      const form = new FormData();
+      Object.entries(details).forEach(([key, value]) => { if (value !== "") form.append(key, String(value)); });
+      form.append("upload_id", requestId);
+      form.append("file", file, file.name);
+      finalRequestStarted = true;
+      response = await xhrRequest('admin/training-modules/' + moduleId + '/resources/upload', form, (loaded, total) => onProgress(Math.min(99, Math.round((loaded / total) * 100))), token, requestId);
+    } else {
+      const chunkSize = 5 * 1024 * 1024;
+      const totalChunks = Math.ceil(file.size / chunkSize);
+      for (let index = 0; index < totalChunks; index += 1) {
+        const start = index * chunkSize;
+        const chunk = file.slice(start, Math.min(file.size, start + chunkSize), file.type || "application/octet-stream");
+        const form = new FormData();
+        form.append("upload_id", requestId);
+        form.append("chunk_index", String(index));
+        form.append("total_chunks", String(totalChunks));
+        form.append("file", chunk, 'upload.part');
+        const acknowledged = await xhrRequest("admin/uploads/chunk", form, (loaded) => onProgress(Math.min(99, Math.round(((start + Math.min(chunk.size, loaded)) / file.size) * 100))), token, requestId);
+        if (acknowledged.stored !== true || acknowledged.upload_id !== requestId || acknowledged.chunk_index !== index) {
+          const error = new Error("The server did not confirm an upload chunk. Check the upload reference before trying again.");
+          error.uploadOutcome = "incomplete";
+          throw error;
+        }
+      }
+      assertUploadSession(token);
+      finalRequestStarted = true;
+      response = await apiRequest("admin/uploads/complete", {
+        method: "POST", auth: token, timeoutMs: 120000,
+        headers: { "X-Request-ID": requestId },
+        body: {
+          upload_id: requestId, total_chunks: totalChunks, file_name: file.name,
+          module_id: moduleId, type, title: details.title,
+          ...(sectionId ? { section_id: sectionId } : {}),
+          ...(durationMinutes ? { duration_minutes: durationMinutes } : {}),
+          ...(requiredMinutes != null ? { required_minutes: requiredMinutes } : {}),
+        },
+      });
+    }
     assertUploadSession(token);
     const resource = uploadedResource(response);
+    // Older API responses are compatible, but any supplied module ID must match.
+    if (resource.module_id != null && Number(resource.module_id) !== Number(moduleId)) {
+      const error = new Error("The upload response belongs to a different module.");
+      error.status = 502;
+      throw error;
+    }
     onProgress(100);
     return resource;
-  }
-
-  const uploadId = requestId;
-  const chunkSize = 5 * 1024 * 1024;
-  const totalChunks = Math.ceil(file.size / chunkSize);
-  for (let index = 0; index < totalChunks; index += 1) {
-    const start = index * chunkSize;
-    const chunk = file.slice(start, Math.min(file.size, start + chunkSize), file.type || "application/octet-stream");
-    const form = new FormData();
-    form.append("upload_id", uploadId);
-    form.append("chunk_index", String(index));
-    form.append("total_chunks", String(totalChunks));
-    form.append("file", chunk, `${file.name}.part`);
-    const response = await xhrRequest("admin/uploads/chunk", form, (loaded) => onProgress(Math.min(99, Math.round(((start + loaded) / file.size) * 100))), token, requestId);
-    if (response.stored !== true || response.upload_id !== uploadId || response.chunk_index !== index) {
-      throw new Error("The server did not confirm an upload chunk. Check the module resources before trying again.");
+  } catch (error) {
+    error.requestId = requestId;
+    const sameSession = getApiToken() === token;
+    const uncertain = finalRequestStarted && (error.uploadOutcome === "uncertain" || !error.status || error.status >= 500 || [408, 401].includes(error.status));
+    if (uncertain && sameSession) {
+      // Read-only reconciliation: never automatically repeat the mutation.
+      try {
+        const recovered = await getUploadReceipt(moduleId, requestId, token);
+        if (recovered) {
+          onProgress(100);
+          return recovered;
+        }
+      } catch { /* Receipt lookup is inconclusive; retain the original reference. */ }
     }
+    if (uncertain || !sameSession) error.uploadOutcome = "uncertain";
+    else if (!finalRequestStarted && (error.uploadOutcome !== "rejected" || error.status >= 500)) error.uploadOutcome = "incomplete";
+    else if (error.status === 409) error.uploadOutcome = "uncertain";
+    else error.uploadOutcome = "rejected";
+    throw error;
   }
-
-  assertUploadSession(token);
-  const response = await apiRequest("admin/uploads/complete", {
-    method: "POST",
-    auth: token,
-    timeoutMs: 120000,
-    headers: { "X-Request-ID": requestId },
-    body: {
-      upload_id: uploadId,
-      total_chunks: totalChunks,
-      file_name: file.name,
-      module_id: moduleId,
-      type,
-      title: details.title,
-      ...(sectionId ? { section_id: sectionId } : {}),
-      ...(durationMinutes ? { duration_minutes: durationMinutes } : {}),
-      ...(requiredMinutes != null ? { required_minutes: requiredMinutes } : {}),
-    },
-  });
-  assertUploadSession(token);
-  const resource = uploadedResource(response);
-  onProgress(100);
-  return resource;
 }
 
 export async function updateTrainingResource(id, data) {
