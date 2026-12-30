@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 const account={id:1,name:'AI fixture admin',role:'admin',roles:[]};
-const module={id:42,slug:'ai-fixture',title:'Assessment fixture',sections:[],resources:[],is_active:true,estimated_minutes:10};
+const moduleFixture={id:42,slug:'ai-fixture',title:'Assessment fixture',sections:[],resources:[],is_active:true,estimated_minutes:10};
 const id='6bd8352e-05b6-4c94-bd83-8b47e5e72137';
 const settings={configured:true,model:'mock-model',limits:{maxQuestions:200,batchSize:10,dailyCalls:100}};
 function job(n,status='ready'){return {id,test_id:n?81:null,title:'Assessment fixture — AI assessment',requested:25,generated:n,status,calls:Math.ceil(n/10),max_calls:20,input_tokens:100*n,output_tokens:30*n,unknown_usage_calls:0,total_marks:25,message:status==='paused'?'Generation paused. Saved questions remain.':null};}
@@ -13,7 +13,7 @@ test('mobile AI engine saves large batch progress, pauses on quota error and res
   await page.route('**/api/**',async(route)=>{
     const request=route.request();const url=new URL(request.url());const path=url.pathname;
     if(path==='/api/auth/me')return route.fulfill({json:{user:account}});
-    if(path==='/api/admin/training-modules/42')return route.fulfill({json:{module}});
+    if(path==='/api/admin/training-modules/42')return route.fulfill({json:{module:moduleFixture}});
     if(path==='/api/admin/training-modules/42/resources')return route.fulfill({json:{resources:[]}});
     if(path==='/api/admin/training-modules/42/test')return route.fulfill({json:{tests:[],test:null}});
     if(path==='/api/admin/ai-assessments/configuration')return route.fulfill({json:settings});
