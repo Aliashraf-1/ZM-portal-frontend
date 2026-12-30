@@ -84,6 +84,8 @@ async function editor({ tests = [original], failGeneration = false } = {}) {
   };
   const Component = await loadComponent('src/app/admin/trainings/[id]/TrainingEditor.jsx', {
     '@/lib/content': content,
+    '@/lib/auth': { getCurrentUser: () => ({ id: 2, role: 'admin' }) },
+    '@/lib/api': { getApiToken: () => 'test-token' },
     'next/link': ({ href, children, ...props }) => React.createElement('a', { href, ...props }, children),
     '@/lib/icons': { courseIconOptions: ['book-open-check'], CourseIcon: () => React.createElement('span') },
   });
