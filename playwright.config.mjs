@@ -18,7 +18,7 @@ export default defineConfig({
   },
   projects: [
     { name: 'chromium', use: { browserName: 'chromium' } },
-    ...(process.env.PLAYWRIGHT_MOBILE_WEBKIT === '1' ? [{ name: 'mobile-webkit', testMatch: ['**/mobile-safety.spec.mjs', '**/video-lifecycle.spec.mjs'], use: { ...devices['iPhone 13'], browserName: 'webkit', launchOptions: {} } }] : []),
+    ...(process.env.PLAYWRIGHT_MOBILE_WEBKIT === '1' ? [{ name: 'mobile-webkit', testMatch: ['**/mobile-safety.spec.mjs', '**/video-lifecycle.spec.mjs', '**/ai-engine.spec.mjs'], use: { ...devices['iPhone 13'], browserName: 'webkit', launchOptions: {} } }] : []),
   ],
   webServer: {
     // Exercise the same optimized build that hosting serves. Building inside this

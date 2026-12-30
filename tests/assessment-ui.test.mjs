@@ -41,7 +41,7 @@ function button(container, name) {
   return [...container.querySelectorAll('button')].find((element) => element.textContent.trim() === name);
 }
 
-async function renderCourse({ course = baseCourse, loadedTest = baseTest, submit, receipt, pdf, heartbeat, getCourse } = {}) {
+async function renderCourse({ course = baseCourse, loadedTest = baseTest, submit, receipt, pdf, heartbeat, getCourse, startAttempt } = {}) {
   window.sessionStorage.clear();
   const originalConfirm = window.confirm;
   window.confirm = () => true;
@@ -56,6 +56,7 @@ async function renderCourse({ course = baseCourse, loadedTest = baseTest, submit
     getTrainingCourse: getCourse || (async () => structuredClone(course)),
     getTrainingTest: async () => structuredClone(loadedTest),
     getTrainingTestById: async () => structuredClone(loadedTest),
+    startTrainingAttempt: async (id) => startAttempt ? startAttempt(id) : null,
     submitTrainingTestById: async (id, answers, reference) => {
       references.push(reference);
       submissions.push({ id, answers: { ...answers } });
@@ -303,4 +304,32 @@ test('uncertain submissions keep the original reference and freeze edits until r
   assert.equal(view.submissions.length, 2);
   assert.equal(view.references[0], view.references[1]);
   assert.deepEqual(view.submissions[0], view.submissions[1]);
+});
+
+test('mixed question formats submit canonical selections and leave descriptive marks pending', async () => {
+  const mixed = { ...baseTest, questions: [
+    { id: 17, question: 'Select applicable records', questionType: 'multiple_select', options: ['Ownership', 'Contract', 'Weather'], points: 4 },
+    { id: 29, question: 'Verify ____ before payment', questionType: 'fill_blank', options: [], points: 2 },
+    { id: 30, question: 'Explain the verification process', questionType: 'long_answer', options: [], points: 4 },
+  ] };
+  const view = await renderCourse({ course: {...baseCourse,test:mixed},loadedTest:mixed,submit:async()=>({result:{status:'pending_review',passed:null,score:null,earnedPoints:null,totalPoints:10,attemptsUsed:1,attemptsRemaining:null,questions:[]}}) });
+  const checks=view.container.querySelectorAll('fieldset input[type="checkbox"]');
+  await click(checks[0]);await click(checks[1]);
+  await setInputValue(view.container.querySelector('fieldset input[type="text"]'),'Ownership');
+  await setInputValue(view.container.querySelector('fieldset textarea'),'Check documents and retain records.');
+  await click(button(view.container,'Submit test'));
+  assert.equal(view.submissions.length,1);
+  assert.deepEqual(view.submissions[0].answers,{17:'["Contract","Ownership"]',29:'Ownership',30:'Check documents and retain records.'});
+  assert.match(view.container.textContent,/Awaiting manual review/);
+  assert.doesNotMatch(view.container.textContent,/Score null%|Not passed/);
+  assert.equal(button(view.container,'Retry test'),undefined);
+});
+
+test('timed questions are not displayed until a server-started attempt returns them', async () => {
+  const waiting={...baseTest,durationMinutes:5,requiresStart:true,questions:[]};
+  const view=await renderCourse({course:{...baseCourse,test:waiting},loadedTest:waiting,startAttempt:async()=>({...baseTest,durationMinutes:5,requiresStart:false,deadlineAt:new Date(Date.now()+300000).toISOString()})});
+  assert.equal(view.container.querySelectorAll('fieldset input[type="radio"]').length,0);
+  await click(button(view.container,'Start timed assessment'));
+  assert.equal(view.container.querySelectorAll('fieldset input[type="radio"]').length,4);
+  assert.match(view.container.textContent,/Time remaining:/);
 });

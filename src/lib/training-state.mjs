@@ -20,8 +20,8 @@ export function normalizeTest(value) {
     points: number(question.points),
   }));
   const malformed = !Array.isArray(value.questions) || questions.length !== value.questions.length
-    || questions.some((question) => !question.question || !["multiple_choice", "true_false", "short_answer"].includes(question.questionType)
-      || (question.questionType === "multiple_choice" && question.options.length < 2));
+    || questions.some((question) => !question.question || !["multiple_choice","multiple_select","true_false","fill_blank","short_answer","long_answer","scenario","case_study","practical","analytical"].includes(question.questionType)
+      || (["multiple_choice","multiple_select"].includes(question.questionType) && question.options.length < 2));
   return {
     ...value,
     title: text(value.title, "Knowledge check"),
@@ -29,7 +29,7 @@ export function normalizeTest(value) {
     questions,
     passPercentage: number(value.passPercentage),
     answerLockMode: value.answerLockMode === "lock" ? "lock" : "changeable",
-    configurationError: text(value.configurationError) || (value.isAvailable === false ? "" : malformed
+    configurationError: text(value.configurationError) || (value.isAvailable === false || value.requiresStart === true ? "" : malformed
       ? "The question data is incomplete. Please reload this test or contact an administrator."
       : questions.length === 0 ? "This test has no questions yet. Please contact an administrator." : ""),
     lockedAnswers: answerMap(value.lockedAnswers),
@@ -54,6 +54,7 @@ export function normalizeCourse(value) {
     content: text(section.content),
     progressSeconds: number(section.progressSeconds),
     resources: resources(section.resources),
+    tests: items(section.tests).map(normalizeTest),
   }));
   return {
     ...value,
@@ -101,6 +102,7 @@ export function needsTrainingRefresh(course, saved) {
   if (!course || !record(saved)) return false;
   if (!course.timeCompleted && saved.timeCompleted) return true;
   if (!course.testPassed && saved.testPassed) return true;
+  if (saved.sectionCompleted && course.sections.some((section)=>section.slug===saved.sectionSlug&&!section.isCompleted)) return true;
   if (!course.isCompleted && saved.courseCompleted) return true;
   const all = [...course.resources, ...course.sections.flatMap((section) => section.resources)];
   const resource = all.find((item) => String(item.id) === String(saved.resourceId));
