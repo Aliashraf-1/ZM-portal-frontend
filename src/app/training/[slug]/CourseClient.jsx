@@ -707,6 +707,7 @@ function CourseView({ slug }) {
               <div className="min-w-0 flex-1"><h3 className="text-base font-bold text-slate-950 dark:text-white">{section.title}</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{section.resources?.length || 0} learning materials · {pdfCount} PDF documents</p></div>
               <span className="text-sm font-semibold text-blue-700 dark:text-blue-300 group-open:hidden">Browse</span><span className="hidden text-sm font-semibold text-blue-700 dark:text-blue-300 group-open:inline">Close</span>
             </summary>
+            {pdfCount > 0 && <div className="border-t border-slate-100 px-4 py-2 dark:border-slate-800"><Link href={`/training/${encodeURIComponent(course.slug)}/sections/${encodeURIComponent(section.slug)}`} className="inline-flex min-h-10 items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-slate-800"><FileText size={16} /> Browse {pdfCount} PDF {pdfCount === 1 ? "document" : "documents"} in this section <span aria-hidden="true">→</span></Link></div>}
             <div className="space-y-4 border-t border-slate-200 p-4 dark:border-slate-700 sm:p-5">
               <SectionContent section={section} />
               {section.resources?.length > 0 && <ResourceSequence resources={section.resources} course={course} isAdmin={isAdmin} onReadyChange={onResourceReady} onTestCompleted={onTestCompleted} />}
