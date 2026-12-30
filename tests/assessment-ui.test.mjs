@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, afterEach, test } from 'node:test';
 import { React, act, dom, document, loadComponent, mount, setInputValue, click, settle } from './helpers/react-dom-harness.mjs';
 import * as trainingState from '../src/lib/training-state.mjs';
+import * as videoPlayback from '../src/lib/video-playback.mjs';
 
 const views = [];
 const restores = [];
@@ -41,9 +42,15 @@ function button(container, name) {
 }
 
 async function renderCourse({ course = baseCourse, loadedTest = baseTest, submit, pdf, heartbeat, getCourse } = {}) {
+  window.sessionStorage.clear();
+  const originalConfirm = window.confirm;
+  window.confirm = () => true;
+  restores.push(() => { window.confirm = originalConfirm; });
   const submissions = [];
   const recordedTime = [];
   const content = {
+    createSubmissionReference: () => '4d523a68-8cb3-4787-ae4b-0c3b85e183c2',
+    getTrainingSubmission: async () => null,
     getTrainingCourse: getCourse || (async () => structuredClone(course)),
     getTrainingTest: async () => structuredClone(loadedTest),
     getTrainingTestById: async () => structuredClone(loadedTest),
@@ -69,6 +76,7 @@ async function renderCourse({ course = baseCourse, loadedTest = baseTest, submit
     '@/lib/translator': { translateToUrdu: async () => 'Fixture translation' },
     '@/lib/icons': { CourseIcon: () => React.createElement('svg') },
     '@/lib/training-state.mjs': trainingState,
+    '@/lib/video-playback.mjs': videoPlayback,
   });
   const view = await mount(CourseClient, { slug: course.slug });
   views.push(view);
