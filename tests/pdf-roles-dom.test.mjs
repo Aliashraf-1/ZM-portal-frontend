@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, afterEach, test } from 'node:test';
 import { React, act, dom, loadComponent, mount, setInputValue, click, settle, deferred } from './helpers/react-dom-harness.mjs';
+import * as pdfAccess from '../src/lib/pdf-access.mjs';
 
 const views = [];
 afterEach(async () => {
@@ -78,10 +79,12 @@ function fakePdfEngine(load = () => Promise.resolve(fakeDocument().doc)) {
 }
 
 const resource = { id: 10, title: 'Reading PDF', type: 'pdf', url: '/storage/test.pdf', isUnlocked: true, requiredMinutes: 1 };
-async function pdfComponent(engine, translate = async () => 'Translation') {
+async function pdfComponent(engine, translate = async () => 'Translation', token = 'pdf-test-token') {
   return loadComponent('src/components/PdfViewer.jsx', {
     'pdfjs-dist': engine,
     '@/lib/translator': { translateToUrdu: translate },
+    '@/lib/api': { getApiToken: () => token },
+    '@/lib/pdf-access.mjs': pdfAccess,
   });
 }
 
@@ -93,7 +96,7 @@ test('PDF first render uses a mounted canvas and overrides the non-empty default
   const view = await render(PdfViewer, { resource, onReadyChange: (id, ready) => readiness.push([id, ready]) });
   assert.equal(pdf.renders.length, 1, 'First page must render without a zoom or navigation click');
   assert.equal(view.container.querySelector('canvas').dataset.page, '1');
-  assert.equal(engine.GlobalWorkerOptions.workerSrc, '/pdfjs/pdf.worker.min.mjs?v=test-version');
+  assert.equal(engine.GlobalWorkerOptions.workerSrc, '/pdfjs/pdf.worker-test-version.min.js');
   assert.equal(loads[0].options.cMapUrl, '/pdfjs/cmaps/');
   assert.deepEqual(readiness.at(-1), [10, true]);
   const width = view.container.querySelector('canvas').width;
@@ -111,6 +114,115 @@ test('PDF locked state never loads a document and the same URL loads when unlock
   await view.rerender({ resource });
   assert.equal(loads.length, 1);
   assert.equal(view.container.querySelector('canvas').dataset.page, '1');
+});
+
+for (const [status, message] of [
+  [401, 'Your session has expired'],
+  [403, 'You do not have permission'],
+  [404, 'could not be found'],
+  [503, 'document service is temporarily unavailable'],
+]) {
+  test(`PDF HTTP ${status} explains the failure without silently replaying the request`, async () => {
+    const failure = Object.assign(new Error('Unexpected server response'), { name: 'UnexpectedResponseException', status });
+    const { engine, loads } = fakePdfEngine(async () => { throw failure; });
+    const PdfViewer = await pdfComponent(engine);
+    const readiness = [];
+    const view = await render(PdfViewer, { resource, onReadyChange: (_id, ready) => readiness.push(ready) });
+    assert.ok(view.container.querySelector('[role="alert"]').textContent.includes(message));
+    assert.equal(loads.length, 1);
+    assert.equal(readiness.includes(true), false);
+    assert.equal(view.container.querySelector('canvas').style.display, 'none');
+  });
+}
+
+test('a failed module worker explains that the reader failed to start', async () => {
+  const { engine } = fakePdfEngine(async () => { throw new Error('Setting up fake worker failed: Failed to fetch dynamically imported module'); });
+  const PdfViewer = await pdfComponent(engine);
+  const view = await render(PdfViewer, { resource });
+  const message = view.container.querySelector('[role="alert"]').textContent;
+  assert.match(message, /PDF reader could not start/);
+  assert.match(message, /Refresh this page/);
+});
+
+test('only the exact same-origin protected PDF endpoint receives the current bearer token', async () => {
+  const { engine, loads } = fakePdfEngine();
+  const PdfViewer = await pdfComponent(engine);
+  const privateResource = { ...resource, url: '/api/training/resources/10/content' };
+  const view = await render(PdfViewer, { resource: privateResource });
+  assert.deepEqual(loads.at(-1).options.httpHeaders, { Accept: 'application/pdf', Authorization: 'Bearer pdf-test-token' });
+  assert.ok(button(view.container, 'Download'));
+  assert.equal(view.container.querySelector('a[download]'), null, 'Private downloads must not use an unauthenticated anchor');
+  for (const url of [
+    '/storage/public.pdf',
+    'https://files.example.test/document.pdf',
+    'https://files.example.test/api/training/resources/10/content',
+    '/api/training/resources/11/content',
+    '/api/auth/me',
+    '/api/training/resources/10/content?redirect=https://files.example.test',
+  ]) {
+    await view.rerender({ resource: { ...resource, url } });
+    assert.equal(loads.at(-1).options.httpHeaders, undefined, `Must not attach credentials to ${url}`);
+  }
+});
+
+test('a protected PDF without a session is not fetched and explains sign-in is required', async () => {
+  const { engine, loads } = fakePdfEngine();
+  const PdfViewer = await pdfComponent(engine, undefined, '');
+  const view = await render(PdfViewer, { resource: { ...resource, url: '/api/training/resources/10/content' } });
+  assert.equal(loads.length, 0);
+  assert.match(view.container.querySelector('[role="alert"]').textContent, /session has expired/);
+});
+
+test('private PDF downloads authenticate, reject redirects and revoke their temporary object URL', async () => {
+  const { engine } = fakePdfEngine();
+  const PdfViewer = await pdfComponent(engine);
+  const fetchCalls = [];
+  const downloads = [];
+  const revoked = [];
+  const originalFetch = globalThis.fetch;
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  const originalClick = dom.window.HTMLAnchorElement.prototype.click;
+  try {
+    globalThis.fetch = async (url, options) => {
+      fetchCalls.push({ url, options });
+      return new Response('%PDF-1.4\nfixture', { headers: { 'Content-Type': 'application/pdf' } });
+    };
+    URL.createObjectURL = () => 'blob:http://localhost/private-test-pdf';
+    URL.revokeObjectURL = (url) => revoked.push(url);
+    dom.window.HTMLAnchorElement.prototype.click = function () { downloads.push({ href: this.href, name: this.download }); };
+    const view = await render(PdfViewer, { resource: { ...resource, title: 'Private/Notes', url: '/api/training/resources/10/content' } });
+    await click(button(view.container, 'Download'));
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].url, '/api/training/resources/10/content');
+    assert.equal(fetchCalls[0].options.headers.Authorization, 'Bearer pdf-test-token');
+    assert.equal(fetchCalls[0].options.redirect, 'error');
+    assert.equal(fetchCalls[0].options.credentials, 'same-origin');
+    assert.deepEqual(downloads, [{ href: 'blob:http://localhost/private-test-pdf', name: 'Private_Notes.pdf' }]);
+    await view.unmount();
+    views.splice(views.indexOf(view), 1);
+    assert.deepEqual(revoked, ['blob:http://localhost/private-test-pdf']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    URL.createObjectURL = originalCreate;
+    URL.revokeObjectURL = originalRevoke;
+    dom.window.HTMLAnchorElement.prototype.click = originalClick;
+  }
+});
+
+test('a private download returning HTML is rejected without replacing the visible PDF', async () => {
+  const { engine } = fakePdfEngine();
+  const PdfViewer = await pdfComponent(engine);
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response('<html>Sign in</html>', { headers: { 'Content-Type': 'text/html' } });
+    const view = await render(PdfViewer, { resource: { ...resource, url: '/api/training/resources/10/content' } });
+    await click(button(view.container, 'Download'));
+    assert.match(view.container.querySelector('[role="alert"]').textContent, /not a readable PDF/);
+    assert.equal(view.container.querySelector('canvas').dataset.page, '1');
+    assert.equal(view.container.querySelector('canvas').style.display, 'block');
+    assert.equal(button(view.container, 'Download').disabled, false);
+  } finally { globalThis.fetch = originalFetch; }
 });
 
 test('replaced PDF loading tasks are destroyed and late responses cannot replace the current document', async () => {

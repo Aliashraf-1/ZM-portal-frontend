@@ -1,7 +1,9 @@
 import { expect, test } from '@playwright/test';
 import { createRequire } from 'node:module';
+import { readFile } from 'node:fs/promises';
 
 const pdfVersion = createRequire(import.meta.url)('pdfjs-dist/package.json').version;
+const pdfWorkerPath = `/pdfjs/pdf.worker-${pdfVersion}.min.js`;
 
 const admin = { id: 1, name: 'Test administrator', email: 'admin@example.test', role: 'admin', roles: [] };
 const learner = { ...admin, id: 2, name: 'Test learner', role: 'user' };
@@ -83,14 +85,14 @@ test('PDF first page renders immediately, zoom works and navigation resets trans
   const errors = [];
   const workers = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  page.on('request', (request) => { if (request.url().includes('/pdfjs/pdf.worker.min.mjs')) workers.push(request.url()); });
+  page.on('request', (request) => { if (new URL(request.url()).pathname === pdfWorkerPath) workers.push(request.url()); });
   await mockPortal(page);
   await page.route('**/storage/test-reading.pdf', (route) => route.fulfill({ contentType: 'application/pdf', body: createPdf() }));
   await page.route('https://api.mymemory.translated.net/**', (route) => route.fulfill({ json: { responseStatus: 200, responseData: { translatedText: 'پہلا صفحہ' } } }));
   await page.goto('/training/pdf-check');
   const firstPage = await expectRenderedPage(page, 1);
   const initialWidth = await firstPage.evaluate((canvas) => canvas.width);
-  expect(workers.some((url) => url.includes(`?v=${pdfVersion}`))).toBeTruthy();
+  expect(workers.some((url) => new URL(url).pathname === pdfWorkerPath)).toBeTruthy();
   await page.getByRole('button', { name: 'Zoom PDF in', exact: true }).click();
   await expect.poll(() => firstPage.evaluate((canvas) => canvas.width)).toBeGreaterThan(initialWidth);
   await expectRenderedPage(page, 1);
@@ -103,6 +105,136 @@ test('PDF first page renders immediately, zoom works and navigation resets trans
   await page.getByRole('spinbutton', { name: 'PDF page number' }).press('Tab');
   await expect(page.getByRole('spinbutton', { name: 'PDF page number' })).toHaveValue('2');
   expect(errors).toEqual([]);
+});
+
+test('the browser rejects a plain-text module worker while the versioned JavaScript worker renders PDF pages', async ({ page }) => {
+  // Reproduce Hostinger's observed HTTP 200 + text/plain response for .mjs.
+  // A successful download does not make this a usable browser module worker.
+  await page.route('**/pdfjs/pdf.worker.min.mjs*', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, contentType: 'text/plain', body: await response.body() });
+  });
+  await mockPortal(page);
+  await page.route('**/storage/test-reading.pdf', (route) => route.fulfill({ contentType: 'application/pdf', body: createPdf() }));
+  await page.goto('/');
+  const legacyResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/pdfjs/pdf.worker.min.mjs');
+  const rejected = await page.evaluate(() => new Promise((resolve) => {
+    const worker = new Worker('/pdfjs/pdf.worker.min.mjs', { type: 'module' });
+    const timeout = setTimeout(() => { worker.terminate(); resolve(false); }, 10000);
+    worker.onerror = (event) => {
+      event.preventDefault();
+      clearTimeout(timeout);
+      worker.terminate();
+      resolve(true);
+    };
+    worker.onmessage = () => {
+      clearTimeout(timeout);
+      worker.terminate();
+      resolve(false);
+    };
+  }));
+  const wrongMime = await legacyResponse;
+  expect(wrongMime.status()).toBe(200);
+  expect(wrongMime.headers()['content-type']).toMatch(/^text\/plain\b/);
+  expect(rejected).toBe(true);
+
+  // The application must select the compatible worker URL and render actual pixels.
+  // Keeping the bad .mjs response active means reverting to the old path breaks this.
+  const currentWorkerResponse = page.waitForResponse((response) => new URL(response.url()).pathname === pdfWorkerPath);
+  await page.goto('/training/pdf-check');
+  await expectRenderedPage(page, 1);
+  const correctMime = await currentWorkerResponse;
+  expect(correctMime.status()).toBe(200);
+  expect(correctMime.headers()['content-type']).toMatch(/^(?:text|application)\/(?:javascript|ecmascript)\b/);
+  await page.getByRole('button', { name: 'Next PDF page', exact: true }).click();
+  await expectRenderedPage(page, 2, 'red');
+});
+
+test('an authorized learner renders and downloads a private PDF through its protected endpoint', async ({ page }) => {
+  const privatePath = '/api/training/resources/10/content';
+  const requests = [];
+  await mockPortal(page, {
+    user: learner,
+    resolveApi: async ({ route, path, request }) => {
+      if (path === '/api/training/courses/pdf-check') {
+        await route.fulfill({ json: { course: { ...course, resources: [{ ...pdfResource, url: privatePath }] } } });
+        return true;
+      }
+      if (path !== privatePath) return false;
+      requests.push(request.headers());
+      if (request.headers().authorization !== 'Bearer local-test-token') {
+        await route.fulfill({ status: 401, json: { message: 'Unauthenticated' } });
+      } else {
+        await route.fulfill({ contentType: 'application/pdf', headers: { 'Cache-Control': 'private, no-store' }, body: createPdf() });
+      }
+      return true;
+    },
+  });
+  await page.goto('/training/pdf-check');
+  await expectRenderedPage(page, 1);
+  const downloadEvent = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download', exact: true }).click();
+  const download = await downloadEvent;
+  expect(download.suggestedFilename()).toBe('Reading PDF.pdf');
+  expect(await readFile(await download.path())).toEqual(createPdf());
+  expect(requests.length).toBeGreaterThanOrEqual(2);
+  expect(requests.every((headers) => headers.authorization === 'Bearer local-test-token')).toBe(true);
+});
+
+test('a forbidden private PDF stays hidden and an explicit retry renders after access is restored', async ({ page }) => {
+  const privatePath = '/api/training/resources/10/content';
+  let allowed = false;
+  let requests = 0;
+  await mockPortal(page, {
+    user: learner,
+    resolveApi: async ({ route, path }) => {
+      if (path === '/api/training/courses/pdf-check') {
+        await route.fulfill({ json: { course: { ...course, resources: [{ ...pdfResource, url: privatePath }] } } });
+        return true;
+      }
+      if (path !== privatePath) return false;
+      requests++;
+      await route.fulfill(allowed
+        ? { contentType: 'application/pdf', body: createPdf() }
+        : { status: 403, json: { message: 'This resource is locked.' } });
+      return true;
+    },
+  });
+  await page.goto('/training/pdf-check');
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('do not have permission');
+  await expect(page.getByRole('img', { name: 'Reading PDF, page 1', exact: true })).not.toBeVisible();
+  expect(requests).toBe(1);
+  allowed = true;
+  await page.getByRole('button', { name: 'Retry PDF', exact: true }).click();
+  await expectRenderedPage(page, 1);
+  await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
+});
+
+test('an external PDF never receives the portal bearer token and fits a mobile viewport', async ({ page }) => {
+  const externalUrl = 'https://documents.example.test/reading.pdf';
+  const requestHeaders = [];
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockPortal(page, {
+    user: learner,
+    resolveApi: async ({ route, path }) => {
+      if (path !== '/api/training/courses/pdf-check') return false;
+      await route.fulfill({ json: { course: { ...course, resources: [{ ...pdfResource, url: externalUrl }] } } });
+      return true;
+    },
+  });
+  await page.route(externalUrl, (route) => {
+    requestHeaders.push(route.request().headers());
+    return route.fulfill({ contentType: 'application/pdf', headers: { 'Access-Control-Allow-Origin': '*' }, body: createPdf() });
+  });
+  await page.goto('/training/pdf-check');
+  const canvas = await expectRenderedPage(page, 1);
+  expect(requestHeaders.length).toBeGreaterThan(0);
+  expect(requestHeaders.every((headers) => headers.authorization === undefined)).toBe(true);
+  const width = await canvas.evaluate((element) => element.getBoundingClientRect().width);
+  expect(width).toBeGreaterThan(100);
+  expect(width).toBeLessThanOrEqual(390);
+  await page.getByRole('button', { name: 'Next PDF page', exact: true }).click();
+  await expectRenderedPage(page, 2, 'red');
 });
 
 test('an unreadable PDF shows an actionable error and retry renders a recovered file', async ({ page }) => {

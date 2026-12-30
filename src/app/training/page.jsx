@@ -1,25 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowRight, Clock3, LockKeyhole, Sparkles } from "lucide-react";
 import AuthGuard from "@/components/AuthGuard";
 import RolePicker from "@/components/RolePicker";
 import { getCurrentUser, refreshCurrentUser } from "@/lib/auth";
 import { getTrainingCourses } from "@/lib/content";
 import { CourseIcon } from "@/lib/icons";
-import { trainingFields } from "@/lib/trainingData";
-
-function staticFallback() {
-  return trainingFields.map((course, index) => ({
-    ...course,
-    shortDesc: course.shortDesc,
-    progressSeconds: 0,
-    isUnlocked: index === 0,
-    isCompleted: false,
-    fallback: true,
-  }));
-}
 
 function formatMinutes(seconds) {
   return Math.floor(Number(seconds || 0) / 60);
@@ -55,27 +43,32 @@ function TrainingDashboard() {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const loadVersion = useRef(0);
 
   const loadCourses = useCallback(async () => {
+    const version = ++loadVersion.current;
     setError("");
     try {
       const items = await getTrainingCourses();
-      setCourses(items.length ? items : staticFallback());
-      if (!items.length) setError("The training catalogue is empty; showing the built-in course list.");
+      if (version !== loadVersion.current) return;
+      if (!Array.isArray(items)) throw new Error("The training catalogue could not be read. Please try again.");
+      // The API catalogue is authoritative, including an empty role-filtered list.
+      setCourses(items);
       // Refresh the user from the server so the RolePicker shows roles the admin may have
       // assigned after this learner last logged in — the stored session can be stale.
       try {
         const fresh = await refreshCurrentUser();
-        setUser(fresh || getCurrentUser());
+        if (version === loadVersion.current) setUser(fresh || getCurrentUser());
       } catch {
-        setUser(getCurrentUser());
+        if (version === loadVersion.current) setUser(getCurrentUser());
       }
     } catch (requestError) {
-      setCourses(staticFallback());
+      if (version !== loadVersion.current) return;
+      setCourses([]);
       setUser(getCurrentUser());
-      setError(`${requestError.message || "Could not reach the training API."} Showing the built-in course list for now.`);
+      setError(requestError.message || "Could not load your training modules. Please try again.");
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   }, []);
 
@@ -85,19 +78,18 @@ function TrainingDashboard() {
     window.addEventListener("zd:content-change", loadCourses);
     window.addEventListener("focus", loadCourses);
     return () => {
+      loadVersion.current += 1;
       window.removeEventListener("zd:progress-change", loadCourses);
       window.removeEventListener("zd:content-change", loadCourses);
       window.removeEventListener("focus", loadCourses);
     };
   }, [loadCourses]);
 
-  function handleRoleSelected() {
-    refreshCurrentUser()
-      .then((updated) => {
-        if (updated) setUser(updated);
-        loadCourses();
-      })
-      .catch(() => loadCourses());
+  function handleRoleSelected(updated) {
+    setUser(updated || getCurrentUser());
+    setCourses([]);
+    setLoading(true);
+    loadCourses();
   }
 
   const completedCount = courses.filter((course) => course.isCompleted).length;
@@ -110,17 +102,17 @@ function TrainingDashboard() {
       <div className="animate-fade-up relative overflow-hidden rounded-2xl bg-gradient-to-br from-blue-800 via-blue-700 to-cyan-600 p-6 text-white shadow-xl shadow-blue-900/15 sm:p-10">
         <div className="absolute -right-16 -top-28 h-80 w-80 rounded-full border-[40px] border-white/[0.08]" />
         <div className="relative z-10 grid gap-8 md:grid-cols-[1fr_280px] md:items-end">
-          <div><p className="text-xs font-bold uppercase tracking-[0.2em] text-blue-100">Your learning path</p><h1 className="mt-3 text-4xl font-black tracking-tight sm:text-5xl">Training that moves with you.</h1><p className="mt-4 max-w-2xl text-sm leading-7 text-blue-50 sm:text-base">Welcome, {user?.name || "learner"}. Complete each module’s time requirement and pass its test, when present, to unlock the next. Your progress is saved to your account.</p></div>
+          <div><p className="text-xs font-bold uppercase tracking-[0.2em] text-blue-100">Your learning path</p><h1 className="mt-3 text-4xl font-black tracking-tight sm:text-5xl">Training that moves with you.</h1><p className="mt-4 max-w-2xl text-sm leading-7 text-blue-50 sm:text-base">Welcome, {user?.name || "learner"}. Meet the earlier modules’ time requirements to unlock the next training. Pass any published module test to complete that module. Your progress is saved to your account.</p></div>
           <div className="rounded-2xl border border-white/15 bg-white/10 p-5 backdrop-blur-sm"><div className="flex items-end justify-between gap-3"><div><p className="text-3xl font-black">{completedCount}<span className="text-lg font-semibold text-blue-100"> / {courses.length}</span></p><p className="mt-1 text-xs font-semibold text-blue-100">Trainings completed</p></div><Sparkles size={26} /></div><div className="mt-4 h-2.5 overflow-hidden rounded-full bg-white/20"><div className="h-full rounded-full bg-white transition-all duration-700" style={{ width: `${progressPercent}%` }} /></div><p className="mt-2 text-right text-xs font-bold text-blue-50">{progressPercent}%</p></div>
         </div>
       </div>
       {user && <div className="mt-5"><RolePicker user={user} onSelected={handleRoleSelected} /></div>}
-      <div className="mt-7 flex flex-col justify-between gap-3 sm:flex-row sm:items-end"><div><p className="text-xs font-bold uppercase tracking-[0.18em] text-blue-700">{courses.length} modules · one sequence</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">Choose your next step</h2></div><p className="text-xs font-medium text-slate-500">Each training unlocks when the prior time target and test are complete.</p></div>
+      <div className="mt-7 flex flex-col justify-between gap-3 sm:flex-row sm:items-end"><div><p className="text-xs font-bold uppercase tracking-[0.18em] text-blue-700">{courses.length} modules · one sequence</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">Choose your next step</h2></div><p className="text-xs font-medium text-slate-500">Earlier time requirements unlock training; published module tests count toward completion.</p></div>
       {error && <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" role="status">{error} <button type="button" onClick={loadCourses} className="ml-2 font-bold underline">Retry</button></div>}
       <div className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
         {courses.map((course, index) => <TrainingCard key={course.id || course.slug} course={course} index={index} previousTitle={courses[index - 1]?.title} isAdmin={user?.role === "admin"} />)}
       </div>
-      {!courses.length && <div className="mt-6 rounded-2xl border border-dashed border-slate-300 bg-white/65 p-12 text-center text-sm text-slate-500">No training modules are available.</div>}
+      {!error && !courses.length && <div className="mt-6 rounded-2xl border border-dashed border-slate-300 bg-white/65 p-12 text-center text-sm text-slate-500">No training modules are available for your current role selection.</div>}
     </section>
   );
 }

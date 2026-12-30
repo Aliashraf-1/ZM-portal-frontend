@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { getCurrentUser, refreshCurrentUser } from "@/lib/auth";
+import { AUTH_SESSION_KEY } from "@/lib/api";
 
 function GuardLoading() {
   return (
@@ -32,8 +33,10 @@ export default function AuthGuard({ children, adminOnly = false }) {
   const router = useRouter();
   const pathname = usePathname() || "/";
   const [status, setStatus] = useState("loading");
+  const checkVersion = useRef(0);
 
   const checkAccess = useCallback(async () => {
+    const version = ++checkVersion.current;
     setStatus("loading");
     // Retry transient backend failures a few times before declaring the backend offline.
     // The Next.js /api proxy can momentarily fail (cold start, backend restart) even though
@@ -43,6 +46,7 @@ export default function AuthGuard({ children, adminOnly = false }) {
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
         const user = await refreshCurrentUser();
+        if (version !== checkVersion.current) return;
         if (!user) {
           router.replace(`/login?next=${encodeURIComponent(pathname)}`);
           return;
@@ -54,6 +58,7 @@ export default function AuthGuard({ children, adminOnly = false }) {
         setStatus("authorized");
         return;
       } catch (error) {
+        if (version !== checkVersion.current) return;
         // Auth errors redirect immediately; only network/server errors are retried.
         if (error.status === 401 || error.status === 403) {
           router.replace(`/login?next=${encodeURIComponent(pathname)}`);
@@ -61,6 +66,7 @@ export default function AuthGuard({ children, adminOnly = false }) {
         }
         if (attempt < maxAttempts) {
           await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+          if (version !== checkVersion.current) return;
         }
       }
     }
@@ -72,18 +78,24 @@ export default function AuthGuard({ children, adminOnly = false }) {
     const onAuthChange = () => {
       const user = getCurrentUser();
       if (!user) {
+        checkVersion.current += 1;
         setStatus("loading");
         router.replace(`/login?next=${encodeURIComponent(pathname)}`);
       } else if (adminOnly && user.role !== "admin") {
+        checkVersion.current += 1;
+        setStatus("loading");
         router.replace("/training");
       } else {
         setStatus("authorized");
       }
     };
-    const onStorage = () => checkAccess();
+    const onStorage = (event) => {
+      if (event.key === AUTH_SESSION_KEY || event.key === null) checkAccess();
+    };
     window.addEventListener("zd:auth-change", onAuthChange);
     window.addEventListener("storage", onStorage);
     return () => {
+      checkVersion.current += 1;
       window.removeEventListener("zd:auth-change", onAuthChange);
       window.removeEventListener("storage", onStorage);
     };

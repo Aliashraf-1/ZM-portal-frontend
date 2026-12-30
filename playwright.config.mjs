@@ -17,10 +17,13 @@ export default defineConfig({
       : {},
   },
   webServer: {
-    command: `npm run dev -- --port ${port}`,
+    // Exercise the same optimized build that hosting serves. Building inside this
+    // isolated environment also prevents stale production API rewrites from leaking
+    // a missed test mock to the real backend.
+    command: `npm run build && npm run start -- --port ${port}`,
     url: `http://127.0.0.1:${port}`,
-    reuseExistingServer: !process.env.CI,
-    timeout: 120000,
+    reuseExistingServer: false,
+    timeout: 180000,
     // Tests intercept API calls; a missed mock cannot reach the production API.
     env: { LARAVEL_API_ORIGIN: 'http://127.0.0.1:9', NEXT_TELEMETRY_DISABLED: '1' },
   },

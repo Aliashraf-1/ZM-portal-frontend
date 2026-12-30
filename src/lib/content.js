@@ -167,25 +167,61 @@ export async function createTrainingResource(moduleId, data) {
   return response.resource;
 }
 
-function xhrRequest(path, body, onProgress) {
+function assertUploadSession(token) {
+  if (!token || getApiToken() !== token) {
+    const error = new Error("Your sign-in changed during the upload. Check your uploaded files before trying again.");
+    error.status = 401;
+    throw error;
+  }
+}
+
+function uploadedResource(response) {
+  const resource = response?.resource;
+  if (!resource || typeof resource !== "object" || Array.isArray(resource) || resource.id == null) {
+    const error = new Error("The server did not confirm the uploaded file. Check the module resources before trying again.");
+    error.status = 502;
+    throw error;
+  }
+  return resource;
+}
+
+function xhrRequest(path, body, onProgress, token) {
   return new Promise((resolve, reject) => {
+    assertUploadSession(token);
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `/api/${String(path).replace(/^\/+/, "")}`);
+    // Every request transfers at most 8 MB (5 MB per chunk). A stalled request
+    // must release the editor's pending state; uploads are never auto-replayed.
+    xhr.timeout = 120000;
     xhr.setRequestHeader("Accept", "application/json");
-    const token = getApiToken();
-    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.setRequestHeader("Authorization", `Bearer ${token}`);
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && typeof onProgress === "function") onProgress(event.loaded, event.total);
     };
     xhr.onerror = () => reject(new Error("The upload connection was interrupted. Check your network and try again."));
+    xhr.ontimeout = () => reject(new Error("The upload took too long. Check your connection and the module resources before trying again."));
+    xhr.onabort = () => reject(new Error("The upload was cancelled. Check the module resources before trying again."));
     xhr.onload = () => {
+      try { assertUploadSession(token); } catch (error) { reject(error); return; }
       let payload = null;
       try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { payload = null; }
       if (xhr.status < 200 || xhr.status >= 300) {
-        const validation = payload?.errors ? Object.values(payload.errors).flat()[0] : null;
-        const error = new Error(validation || payload?.message || `Upload failed (${xhr.status}).`);
+        const validation = payload?.errors && typeof payload.errors === "object"
+          ? Object.values(payload.errors).flat().find((value) => typeof value === "string") : null;
+        const message = typeof payload?.message === "string" ? payload.message : null;
+        const fallback = xhr.status === 401 ? "Your session has expired. Please sign in again."
+          : xhr.status === 413 ? "This file is larger than the server allows. Please use a smaller file."
+            : xhr.status >= 500 ? "The upload service is temporarily unavailable. Please try again shortly."
+              : `Upload failed (${xhr.status}).`;
+        const error = new Error(validation || message || fallback);
         error.status = xhr.status;
         error.payload = payload;
+        reject(error);
+        return;
+      }
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        const error = new Error("The service returned an unexpected upload response. Check the module resources before trying again.");
+        error.status = 502;
         reject(error);
         return;
       }
@@ -205,15 +241,19 @@ function makeUploadId() {
 
 export async function uploadTrainingResource({ moduleId, file, type, title, sectionId = null, durationMinutes = null, onProgress = () => {} }) {
   if (!file) throw new Error("Choose a file before uploading.");
+  const token = getApiToken();
+  assertUploadSession(token);
   const details = { type, title: title || file.name.replace(/\.[^.]+$/, ""), section_id: sectionId || "", duration_minutes: durationMinutes || "" };
 
   if (file.size <= 8 * 1024 * 1024) {
     const form = new FormData();
     Object.entries(details).forEach(([key, value]) => { if (value !== "") form.append(key, String(value)); });
     form.append("file", file, file.name);
-    const response = await xhrRequest(`admin/training-modules/${moduleId}/resources/upload`, form, (loaded, total) => onProgress(Math.round((loaded / total) * 100)));
+    const response = await xhrRequest(`admin/training-modules/${moduleId}/resources/upload`, form, (loaded, total) => onProgress(Math.min(99, Math.round((loaded / total) * 100))), token);
+    assertUploadSession(token);
+    const resource = uploadedResource(response);
     onProgress(100);
-    return response.resource;
+    return resource;
   }
 
   const uploadId = makeUploadId();
@@ -227,11 +267,17 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
     form.append("chunk_index", String(index));
     form.append("total_chunks", String(totalChunks));
     form.append("file", chunk, `${file.name}.part`);
-    await xhrRequest("admin/uploads/chunk", form, (loaded) => onProgress(Math.min(99, Math.round(((start + loaded) / file.size) * 100))));
+    const response = await xhrRequest("admin/uploads/chunk", form, (loaded) => onProgress(Math.min(99, Math.round(((start + loaded) / file.size) * 100))), token);
+    if (response.stored !== true || response.upload_id !== uploadId || response.chunk_index !== index) {
+      throw new Error("The server did not confirm an upload chunk. Check the module resources before trying again.");
+    }
   }
 
+  assertUploadSession(token);
   const response = await apiRequest("admin/uploads/complete", {
     method: "POST",
+    auth: token,
+    timeoutMs: 120000,
     body: {
       upload_id: uploadId,
       total_chunks: totalChunks,
@@ -243,8 +289,10 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
       ...(durationMinutes ? { duration_minutes: durationMinutes } : {}),
     },
   });
+  assertUploadSession(token);
+  const resource = uploadedResource(response);
   onProgress(100);
-  return response.resource;
+  return resource;
 }
 
 export async function updateTrainingResource(id, data) {

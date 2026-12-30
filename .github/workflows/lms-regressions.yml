@@ -23,6 +23,14 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run test:unit
-      - run: npm run build
       - run: npx playwright install --with-deps chromium
-      - run: npm test
+      - name: Build and verify the production app in Chromium
+        run: npm test
+      - name: Keep failed browser traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-failure-traces
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7

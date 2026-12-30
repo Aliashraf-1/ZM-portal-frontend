@@ -14,6 +14,8 @@ import {
   X,
 } from "lucide-react";
 import { translateToUrdu } from "@/lib/translator";
+import { getApiToken } from "@/lib/api";
+import { isProtectedPdfUrl, pdfDownloadName, pdfErrorMessage, privatePdfHeaders } from "@/lib/pdf-access.mjs";
 
 /**
  * PDF.js rendering stays in this component. CourseClient owns the single reading
@@ -30,6 +32,9 @@ export default function PdfViewer({ resource, isAdmin = false, onReadyChange }) 
   const renderTaskRef = useRef(null);
   const translationIdRef = useRef(0);
   const readyCallbackRef = useRef(onReadyChange);
+  const downloadRequestRef = useRef(null);
+  const downloadUrlsRef = useRef(new Map());
+  const protectedPdf = isProtectedPdfUrl(url, resourceId, typeof window === "undefined" ? "" : window.location.origin);
 
   const [documentState, setDocumentState] = useState(null);
   const [pageNum, setPageNum] = useState(1);
@@ -44,6 +49,8 @@ export default function PdfViewer({ resource, isAdmin = false, onReadyChange }) 
   const [translating, setTranslating] = useState(false);
   const [urduText, setUrduText] = useState(null);
   const [pageText, setPageText] = useState("");
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
 
   // Do not render a previous resource's document during a URL or lock transition.
   const pdfDocument = !locked && documentState?.url === url && documentState?.resourceId === resourceId
@@ -94,6 +101,8 @@ export default function PdfViewer({ resource, isAdmin = false, onReadyChange }) 
     setRenderError("");
     setRendering(false);
     setLoading(!locked);
+    setDownloading(false);
+    setDownloadError("");
     resetTranslation();
     reportReady(false);
 
@@ -106,11 +115,13 @@ export default function PdfViewer({ resource, isAdmin = false, onReadyChange }) 
           try {
             const pdfjs = await import("pdfjs-dist");
             if (cancelled) return;
-            // Always override PDF.js's non-empty default worker URL. Build hooks copy
-            // this worker and its supporting assets from the installed PDF.js version.
-            pdfjs.GlobalWorkerOptions.workerSrc = `/pdfjs/pdf.worker.min.mjs?v=${pdfjs.version}`;
+            // Hostinger serves .mjs assets as text/plain. A module worker must have
+            // JavaScript MIME, so build hooks copy the matching ES module to .js.
+            // The versioned filename also prevents a stale worker after upgrades.
+            pdfjs.GlobalWorkerOptions.workerSrc = `/pdfjs/pdf.worker-${pdfjs.version}.min.js`;
             loadingTask = pdfjs.getDocument({
               url,
+              ...(protectedPdf ? { httpHeaders: privatePdfHeaders(getApiToken()) } : {}),
               cMapUrl: "/pdfjs/cmaps/",
               cMapPacked: true,
               standardFontDataUrl: "/pdfjs/standard_fonts/",
@@ -121,15 +132,7 @@ export default function PdfViewer({ resource, isAdmin = false, onReadyChange }) 
             setDocumentState({ pdf: ownedDocument, url, resourceId });
           } catch (error) {
             if (cancelled) return;
-            if (error?.name === "PasswordException") {
-              setLoadError("This PDF is password-protected. Upload an unlocked copy to read it here.");
-            } else if (error?.name === "MissingPDFException" || error?.status === 404) {
-              setLoadError("This PDF file could not be found. Check its link or upload the file again.");
-            } else if (error?.name === "InvalidPDFException") {
-              setLoadError("This file is not a readable PDF. Check the document and upload a valid copy.");
-            } else {
-              setLoadError("The PDF could not be loaded. Check the file link and connection, then retry.");
-            }
+            setLoadError(pdfErrorMessage(error));
           } finally {
             if (!cancelled) setLoading(false);
           }
@@ -144,9 +147,16 @@ export default function PdfViewer({ resource, isAdmin = false, onReadyChange }) 
       if (pdfDocRef.current === ownedDocument) pdfDocRef.current = null;
       // Destroy the loading task too, including a request that has not resolved yet.
       if (loadingTask) void loadingTask.destroy().catch(() => {});
+      downloadRequestRef.current?.abort();
+      downloadRequestRef.current = null;
+      for (const [objectUrl, timer] of downloadUrlsRef.current) {
+        clearTimeout(timer);
+        URL.revokeObjectURL(objectUrl);
+      }
+      downloadUrlsRef.current.clear();
       reportReady(false);
     };
-  }, [url, resourceId, locked, retry, reportReady, resetTranslation]);
+  }, [url, resourceId, locked, retry, reportReady, resetTranslation, protectedPdf]);
 
   // A committed document state starts rendering after the canvas has mounted. Each
   // render waits for cancellation of its predecessor before reusing that same canvas.
@@ -262,6 +272,53 @@ export default function PdfViewer({ resource, isAdmin = false, onReadyChange }) 
     }
   }
 
+  async function downloadPrivatePdf() {
+    if (!protectedPdf || locked || downloadRequestRef.current) return;
+    const controller = new AbortController();
+    downloadRequestRef.current = controller;
+    setDownloading(true);
+    setDownloadError("");
+    try {
+      // A normal anchor cannot send the Sanctum bearer token. Fetch only the exact
+      // same-origin protected resource endpoint, then download a temporary blob.
+      const response = await fetch(url, {
+        headers: privatePdfHeaders(getApiToken()),
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "error",
+        signal: controller.signal,
+      });
+      if (!response.ok) throw Object.assign(new Error("PDF download failed"), { status: response.status });
+      if (!/^application\/pdf\b/i.test(response.headers.get("Content-Type") || "")) {
+        throw Object.assign(new Error("Unexpected PDF response"), { name: "InvalidPDFException" });
+      }
+      const blob = await response.blob();
+      if (controller.signal.aborted || downloadRequestRef.current !== controller) return;
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = pdfDownloadName(resource?.title);
+      document.body.append(anchor);
+      try { anchor.click(); } finally {
+        anchor.remove();
+        const timer = setTimeout(() => {
+          URL.revokeObjectURL(objectUrl);
+          downloadUrlsRef.current.delete(objectUrl);
+        }, 1000);
+        downloadUrlsRef.current.set(objectUrl, timer);
+      }
+    } catch (error) {
+      if (!controller.signal.aborted && downloadRequestRef.current === controller) {
+        setDownloadError(pdfErrorMessage(error, "downloaded"));
+      }
+    } finally {
+      if (downloadRequestRef.current === controller) {
+        downloadRequestRef.current = null;
+        setDownloading(false);
+      }
+    }
+  }
+
   const formatMinutes = (seconds) => {
     const minutes = Number(seconds || 0) / 60;
     if (minutes === 0) return "0";
@@ -300,9 +357,12 @@ export default function PdfViewer({ resource, isAdmin = false, onReadyChange }) 
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          {url && <a href={url} download className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-blue-100 bg-blue-50 px-4 py-2.5 text-xs font-bold text-blue-700"><Download size={14} /> Download</a>}
+          {url && (protectedPdf
+            ? <button type="button" onClick={downloadPrivatePdf} disabled={downloading} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-blue-100 bg-blue-50 px-4 py-2.5 text-xs font-bold text-blue-700 disabled:opacity-50"><Download size={14} /> {downloading ? "Downloading…" : "Download"}</button>
+            : <a href={url} download className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-blue-100 bg-blue-50 px-4 py-2.5 text-xs font-bold text-blue-700"><Download size={14} /> Download</a>)}
         </div>
       </div>
+      {downloadError && <p role="alert" className="mx-4 mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{downloadError}</p>}
 
       {/* Viewer toolbar */}
       {numPages > 0 && (

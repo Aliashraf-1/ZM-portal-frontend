@@ -1,5 +1,14 @@
 import { apiRequest, clearAuthSession, getStoredSession, saveAuthSession } from "@/lib/api";
 
+// Requests can finish after logout, another login, or a selected-role change.
+// Only the session and auth operation that started a request may update it.
+let authOperation = 0;
+const sessionChangedMessage = "Your sign-in changed while this request was running. Please try again.";
+
+function isCurrentSession(token, operation) {
+  return operation === authOperation && (getStoredSession()?.token || null) === token;
+}
+
 export function getCurrentUser() {
   return getStoredSession()?.user || null;
 }
@@ -11,11 +20,17 @@ export function isAdmin() {
 export async function refreshCurrentUser() {
   const session = getStoredSession();
   if (!session?.token) return null;
+  const operation = authOperation;
+  const userSnapshot = JSON.stringify(session.user);
+  const isCurrentRefresh = () => isCurrentSession(session.token, operation)
+    && JSON.stringify(getStoredSession()?.user) === userSnapshot;
   try {
-    const response = await apiRequest("auth/me");
-    saveAuthSession({ ...session, user: response.user });
+    const response = await apiRequest("auth/me", { auth: session.token });
+    if (!isCurrentRefresh()) return getCurrentUser();
+    saveAuthSession({ ...getStoredSession(), user: response.user });
     return response.user;
   } catch (error) {
+    if (!isCurrentRefresh()) return getCurrentUser();
     if (error.status === 401 || error.status === 403) clearAuthSession();
     throw error;
   }
@@ -23,11 +38,16 @@ export async function refreshCurrentUser() {
 
 // Learner picks the role they are acting as (#4). Their module/section access is then filtered.
 export async function selectRole(roleId) {
+  const session = getStoredSession();
+  if (!session?.token) return { success: false, error: "Please sign in before selecting a role." };
+  const operation = ++authOperation;
   try {
     const response = await apiRequest("auth/select-role", {
       method: "POST",
+      auth: session.token,
       body: { role_id: roleId ?? null },
     });
+    if (!isCurrentSession(session.token, operation)) return { success: false, error: sessionChangedMessage };
     saveAuthSession({ ...getStoredSession(), user: response.user });
     return { success: true, user: response.user };
   } catch (error) {
@@ -42,12 +62,15 @@ export function hasSelectedRole(user = getCurrentUser()) {
 
 
 export async function login(email, password) {
+  const previousToken = getStoredSession()?.token || null;
+  const operation = ++authOperation;
   try {
     const response = await apiRequest("auth/login", {
       method: "POST",
       auth: false,
       body: { email, password },
     });
+    if (!isCurrentSession(previousToken, operation)) return { success: false, error: sessionChangedMessage };
     saveAuthSession({ token: response.token, user: response.user });
     return { success: true, user: response.user };
   } catch (error) {
@@ -69,6 +92,7 @@ export async function signup(name, email, password, passwordConfirmation = passw
 }
 
 export function logout() {
+  authOperation += 1;
   const token = getStoredSession()?.token;
   clearAuthSession();
   if (token) apiRequest("auth/logout", { method: "POST", auth: token }).catch(() => {});
