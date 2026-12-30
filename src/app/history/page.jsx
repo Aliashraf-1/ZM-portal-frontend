@@ -15,6 +15,54 @@ const percent = (done, total) => total > 0 ? Math.min(100, Math.round(done / tot
 const scopeKey = () => { const user = getCurrentUser(); return JSON.stringify([getApiToken(), user?.id, user?.role, user?.selectedRoleId]); };
 const displayDate = (value) => { const date = value ? new Date(value) : null; return date && !Number.isNaN(date.getTime()) ? date.toLocaleString() : "Not recorded"; };
 
+function AssessmentHistory() {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState(null);
+  const epoch = useRef(0);
+  const request = useCallback(async (page = 1) => {
+    const generation = ++epoch.current;
+    const scope = scopeKey();
+    setBusy(true); setError("");
+    try {
+      const next = await apiRequest("training/assessment-history?page=" + page);
+      if (epoch.current !== generation || scopeKey() !== scope) return;
+      if (!Array.isArray(next.attempts)) throw new Error("Assessment history response is unavailable.");
+      setData((old) => ({ ...next, attempts: page === 1 ? next.attempts : [...new Map([...(old?.attempts || []), ...next.attempts].map((item) => [item.id, item])).values()] }));
+    } catch (cause) {
+      if (epoch.current === generation && scopeKey() === scope) setError(cause.message || "Assessment history is unavailable.");
+    } finally { if (epoch.current === generation && scopeKey() === scope) setBusy(false); }
+  }, []);
+  useEffect(() => { request(); return () => { epoch.current += 1; }; }, [request]);
+  async function openReview(id) {
+    const generation = ++epoch.current;
+    const scope = scopeKey();
+    setReview(null); setBusy(true); setError("");
+    try {
+      const next = await apiRequest("training/assessment-history/" + encodeURIComponent(id));
+      if (epoch.current === generation && scopeKey() === scope) setReview({ id, result: next.result });
+    } catch (cause) {
+      if (epoch.current === generation && scopeKey() === scope) setError(cause.message || "Review unavailable.");
+    } finally { if (epoch.current === generation && scopeKey() === scope) setBusy(false); }
+  }
+  return <section className="mt-8" aria-label="Assessment history">
+    <h2 className="mb-4 text-xl font-bold text-slate-950 dark:text-white">Assessment history</h2>
+    {busy && <p role="status" className="mb-3 text-sm text-slate-500">Loading saved assessments…</p>}
+    {error && <p role="status" className="mb-3 rounded-xl border border-amber-200 p-3 text-sm">{error} <button type="button" onClick={() => request()} className="font-bold underline">Retry</button></p>}
+    {data && <>
+      <div className="mb-4 grid grid-cols-3 gap-2">{[{ label: "Attempts", value: data.total }, { label: "Passed", value: data.passed }, { label: "Failed", value: data.failed }].map((item) => <div key={item.label} className="zd-section-card rounded-xl border p-3 sm:p-4"><p className="text-xs text-slate-500 dark:text-slate-400">{item.label}</p><p className="mt-1 text-xl font-extrabold">{item.value}</p></div>)}</div>
+      {data.attempts.length ? <div className="space-y-3">{data.attempts.map((item) => <article key={item.id} className="zd-section-card rounded-xl border p-4">
+        <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0"><p className="text-xs text-slate-500">{item.courseTitle || "Historical assessment"}</p><h3 className="font-bold text-slate-950 dark:text-white">{item.title}</h3><p className="mt-1 text-xs text-slate-500">Attempt {item.attemptNumber} · {displayDate(item.submittedAt)}</p></div><span className={"rounded-lg px-3 py-1 text-sm font-bold " + (item.passed ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900")}>{item.score ?? "—"}% · {item.passed ? "Passed" : "Failed"}</span></div>
+        <p className="mt-2 text-sm">{item.earnedPoints} / {item.totalPoints} marks{item.passPercentage != null ? " · Required " + item.passPercentage + "%" : ""}</p>
+        <button type="button" disabled={busy} onClick={() => review?.id === item.id ? setReview(null) : openReview(item.id)} className="mt-3 min-h-11 rounded-xl border border-slate-200 px-3 text-sm font-bold text-blue-700 dark:border-slate-700 dark:text-blue-300">{review?.id === item.id ? "Close review" : "Review saved attempt"}</button>
+        {review?.id === item.id && <div className="mt-3 space-y-2">{review.result?.questions?.length ? review.result.questions.map((question) => <div key={question.id} className="rounded-lg bg-slate-100 p-3 text-sm dark:bg-slate-800"><p className="font-semibold">{question.question}</p><p>Your answer: {question.answer}</p>{typeof question.correctAnswer === "string" && <p>Correct answer: {question.correctAnswer}</p>}<p>{question.earnedPoints} / {question.points} marks</p></div>) : <p className="text-sm text-slate-500">Question review is disabled or unavailable for this saved attempt.</p>}</div>}
+      </article>)}</div> : <p className="zd-section-card rounded-xl border p-4 text-sm">No completed assessment attempts are recorded.</p>}
+      {data.hasMore && <button type="button" disabled={busy} onClick={() => request(Number(data.page) + 1)} className="mt-4 min-h-11 rounded-xl border border-slate-200 px-4 text-sm font-bold dark:border-slate-700">Load earlier attempts</button>}
+    </>}
+  </section>;
+}
+
 function HistoryDashboard() {
   const [data, setData] = useState({ courses: [], progress: {} });
   const [loading, setLoading] = useState(true);
@@ -110,6 +158,8 @@ function HistoryDashboard() {
   const inProgress = rows.filter((row) => row.seconds > 0 && !row.completed).length;
   const total = rows.length;
   const totalMinutes = Math.floor(rows.reduce((sum, row) => sum + row.seconds, 0) / 60);
+  const videos = Array.isArray(history?.videos) ? history.videos : [];
+  const materials = [...(history?.documents || []), ...videos];
 
   return (
     <div className="mx-auto min-h-[60vh] max-w-6xl px-4 py-10 sm:px-6 lg:px-8">
@@ -140,20 +190,21 @@ function HistoryDashboard() {
         {history && <>
           <section className="mt-8" aria-label="Document history">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div><h2 className="text-xl font-bold text-slate-950 dark:text-white">Document progress</h2><p className="mt-1 text-sm text-slate-500">{history.documents.length} documents in accessible modules</p></div>
+              <div><h2 className="text-xl font-bold text-slate-950 dark:text-white">Document progress</h2><p className="mt-1 text-sm text-slate-500">{history.documents.length} PDFs · {videos.length} videos in accessible modules</p></div>
               <label className="flex items-center gap-2 text-sm">Status <select value={filter} onChange={(event) => setFilter(event.target.value)} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-800"><option value="all">All documents</option><option value="completed">Completed</option><option value="in_progress">In progress</option><option value="pending">Pending</option><option value="reference">Reference</option></select></label>
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
-              {history.documents.filter((doc) => filter === "all" || doc.status === filter).map((doc) => <article key={doc.id} className="zd-document-card min-w-0 rounded-2xl border p-4">
+              {materials.filter((doc) => filter === "all" || doc.status === filter).map((doc) => <article key={doc.id} className="zd-document-card min-w-0 rounded-2xl border p-4">
                 <p className="text-xs font-semibold text-blue-700 dark:text-blue-300">{doc.courseTitle}{doc.sectionTitle ? " / " + doc.sectionTitle : ""}</p>
-                <h3 className="mt-1 font-bold text-slate-950 dark:text-white">{doc.title}</h3>
-                <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">{({ completed: "Completed", in_progress: "In progress", pending: "Pending", reference: "Reference material" })[doc.status] || "Unknown status"} · {Math.floor(safeSeconds(doc.seconds) / 60)} min recorded</p>
+                <h3 className="mt-1 font-bold text-slate-950 dark:text-white">{doc.title}</h3><p className="mt-1 text-xs font-semibold text-slate-500">{doc.type === "video" ? "Video" : "PDF"}{doc.isUnlocked === false ? " · Locked" : ""}</p>
+                <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">{({ completed: "Completed", in_progress: "In progress", pending: "Pending", reference: "Reference material" })[doc.status] || "Unknown status"} · {Math.floor(safeSeconds(doc.seconds) / 60)} min recorded{doc.requiredSeconds > 0 ? " / " + Math.ceil(doc.requiredSeconds / 60) + " min required" : ""}</p>
+                {doc.type === "video" && doc.positionMs != null && <p className="mt-1 text-xs text-slate-500">Saved position: {Math.floor(doc.positionMs / 60000)}m {Math.floor(doc.positionMs / 1000) % 60}s</p>}
                 {doc.requiredSeconds > 0 && <div className="mt-3 h-2 rounded-full bg-slate-100 dark:bg-slate-700" role="progressbar" aria-label={doc.title + " reading progress"} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent(safeSeconds(doc.seconds), safeSeconds(doc.requiredSeconds))}><div className="h-full rounded-full bg-blue-700 dark:bg-blue-400" style={{ width: percent(safeSeconds(doc.seconds), safeSeconds(doc.requiredSeconds)) + "%" }} /></div>}
                 <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">Last recorded activity: {displayDate(doc.lastActivityAt)}</p>
                 {doc.status === "completed" && <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Stored completion date: {displayDate(doc.recordedCompletionAt)}</p>}
               </article>)}
             </div>
-            {!history.documents.some((doc) => filter === "all" || doc.status === filter) && <p className="zd-section-card rounded-xl border p-4 text-sm">No documents match this status.</p>}
+            {!materials.some((doc) => filter === "all" || doc.status === filter) && <p className="zd-section-card rounded-xl border p-4 text-sm">No documents match this status.</p>}
           </section>
           <section className="zd-section-card mt-8 rounded-2xl border p-4 sm:p-6" aria-label="Recent learning trends">
             <h2 className="text-xl font-bold text-slate-950 dark:text-white">Last 30 days of recorded learning</h2>
@@ -173,6 +224,7 @@ function HistoryDashboard() {
             {history.hasMore && <button type="button" disabled={moreLoading} onClick={loadMore} className="mt-4 min-h-11 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-bold dark:border-slate-700 dark:bg-slate-800">{moreLoading ? "Loading..." : "Load earlier activity"}</button>}
           </section>
         </>}
+        <AssessmentHistory />
         <p className="mt-7 text-xs leading-6 text-slate-500 dark:text-slate-400">All history comes from existing saved counters and activity events. Older activity may not have individual event records. Stored completion dates are not reconstructed. Reading-time progress is separate from assessment completion.</p>
       </>}
     </div>
