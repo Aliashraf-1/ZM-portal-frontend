@@ -66,6 +66,10 @@ async function mockPortal(page, { user = admin, resolveApi } = {}) {
 }
 
 async function expectRenderedPage(page, number, colour = 'blue') {
+  const openReader = page.getByRole('button', { name: 'Open Reading PDF', exact: true });
+  if (await openReader.isVisible() && !(await page.getByRole('dialog', { name: 'Reading Reading PDF' }).isVisible())) {
+    await openReader.click();
+  }
   const canvas = page.getByRole('img', { name: `Reading PDF, page ${number}`, exact: true });
   await expect(canvas).toBeVisible();
   await expect.poll(() => canvas.evaluate((element, expectedColour) => {
@@ -201,13 +205,14 @@ test('a forbidden private PDF stays hidden and an explicit retry renders after a
     },
   });
   await page.goto('/training/pdf-check');
-  await expect(page.getByRole('main').getByRole('alert')).toContainText('do not have permission');
+  await page.getByRole('button', { name: 'Open Reading PDF' }).click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('do not have permission');
   await expect(page.getByRole('img', { name: 'Reading PDF, page 1', exact: true })).not.toBeVisible();
   expect(requests).toBe(1);
   allowed = true;
   await page.getByRole('button', { name: 'Retry PDF', exact: true }).click();
   await expectRenderedPage(page, 1);
-  await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveCount(0);
 });
 
 test('an external PDF never receives the portal bearer token and fits a mobile viewport', async ({ page }) => {
@@ -242,11 +247,12 @@ test('an unreadable PDF shows an actionable error and retry renders a recovered 
   await mockPortal(page);
   await page.route('**/storage/test-reading.pdf', (route) => route.fulfill({ contentType: 'application/pdf', body: invalid ? Buffer.from('not a PDF') : createPdf() }));
   await page.goto('/training/pdf-check');
-  await expect(page.getByRole('main').getByRole('alert')).toContainText('not a readable PDF');
+  await page.getByRole('button', { name: 'Open Reading PDF' }).click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('not a readable PDF');
   invalid = false;
   await page.getByRole('button', { name: 'Retry PDF', exact: true }).click();
   await expectRenderedPage(page, 1);
-  await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveCount(0);
 });
 
 test('locked PDFs are not fetched and render when the same resource unlocks', async ({ page }) => {
