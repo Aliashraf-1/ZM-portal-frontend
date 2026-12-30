@@ -1,4 +1,4 @@
-import { apiRequest, getApiToken } from "@/lib/api";
+import { apiRequest, getApiToken, getStoredSession } from "@/lib/api";
 
 export async function getTrainingCourses() {
   const response = await apiRequest("training/courses");
@@ -159,7 +159,8 @@ export async function reorderTrainingSections(moduleId, ids) {
 
 export async function getTrainingResources(moduleId) {
   const response = await apiRequest(`admin/training-modules/${moduleId}/resources`);
-  return response.resources || [];
+  if (!Array.isArray(response?.resources)) throw new Error("The resource list could not be verified. Previously displayed resources have been kept.");
+  return response.resources;
 }
 
 export async function createTrainingResource(moduleId, data) {
@@ -175,9 +176,13 @@ function assertUploadSession(token) {
   }
 }
 
-function uploadedResource(response) {
+function uploadedResource(response, moduleId, uploadId, requireReceipt = false) {
   const resource = response?.resource;
-  if (!resource || typeof resource !== "object" || Array.isArray(resource) || resource.id == null) {
+  if (!resource || typeof resource !== "object" || Array.isArray(resource)
+      || !/^[1-9]\d*$/.test(String(resource.id ?? ""))
+      || (resource.module_id != null && String(resource.module_id) !== String(moduleId))
+      || (requireReceipt && response.upload_id !== uploadId)
+      || (response.upload_id != null && response.upload_id !== uploadId)) {
     const error = new Error("The server did not confirm the uploaded file. Check the module resources before trying again.");
     error.status = 502;
     throw error;
@@ -185,44 +190,45 @@ function uploadedResource(response) {
   return resource;
 }
 
+function uploadError(message, status = 0, httpStatus = null) {
+  const error = new Error(message);
+  error.status = status;
+  error.httpStatus = httpStatus;
+  return error;
+}
+
 function xhrRequest(path, body, onProgress, token) {
   return new Promise((resolve, reject) => {
     assertUploadSession(token);
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", `/api/${String(path).replace(/^\/+/, "")}`);
-    // Every request transfers at most 8 MB (5 MB per chunk). A stalled request
-    // must release the editor's pending state; uploads are never auto-replayed.
+    xhr.open("POST", "/api/" + String(path).replace(/^\/+/, ""));
     xhr.timeout = 120000;
     xhr.setRequestHeader("Accept", "application/json");
-    xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.setRequestHeader("Authorization", "Bearer " + token);
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && typeof onProgress === "function") onProgress(event.loaded, event.total);
     };
-    xhr.onerror = () => reject(new Error("The upload connection was interrupted. Check your network and try again."));
-    xhr.ontimeout = () => reject(new Error("The upload took too long. Check your connection and the module resources before trying again."));
-    xhr.onabort = () => reject(new Error("The upload was cancelled. Check the module resources before trying again."));
+    xhr.onerror = () => reject(uploadError("The upload connection was interrupted."));
+    xhr.ontimeout = () => reject(uploadError("The upload took too long. Check your connection and the module resources before trying again."));
+    xhr.onabort = () => reject(uploadError("The upload was cancelled. Check the module resources before trying again."));
     xhr.onload = () => {
       try { assertUploadSession(token); } catch (error) { reject(error); return; }
       let payload = null;
-      try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { payload = null; }
+      try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { /* Do not expose proxy HTML. */ }
       if (xhr.status < 200 || xhr.status >= 300) {
         const validation = payload?.errors && typeof payload.errors === "object"
           ? Object.values(payload.errors).flat().find((value) => typeof value === "string") : null;
         const message = typeof payload?.message === "string" ? payload.message : null;
         const fallback = xhr.status === 401 ? "Your session has expired. Please sign in again."
           : xhr.status === 413 ? "This file is larger than the server allows. Please use a smaller file."
-            : xhr.status >= 500 ? "The upload service is temporarily unavailable. Please try again shortly."
-              : `Upload failed (${xhr.status}).`;
-        const error = new Error(validation || message || fallback);
-        error.status = xhr.status;
-        error.payload = payload;
+            : xhr.status >= 500 ? "The upload service is temporarily unavailable."
+              : "Upload failed (" + xhr.status + ").";
+        const error = uploadError(validation || message || fallback, xhr.status, xhr.status);
         reject(error);
         return;
       }
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-        const error = new Error("The service returned an unexpected upload response. Check the module resources before trying again.");
-        error.status = 502;
-        reject(error);
+        reject(uploadError("The service returned an unexpected upload response. Check the module resources before trying again.", 502, xhr.status));
         return;
       }
       resolve(payload);
@@ -231,32 +237,106 @@ function xhrRequest(path, body, onProgress, token) {
   });
 }
 
-function makeUploadId() {
+export function createUploadId() {
   if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+  // HTTPS production browsers expose crypto.randomUUID. The fallback is only
+  // an opaque correlation reference, never an authentication credential.
   return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (character) => {
     const random = Math.random() * 16 | 0;
     return (character === "x" ? random : (random & 0x3 | 0x8)).toString(16);
   });
 }
 
-export async function uploadTrainingResource({ moduleId, file, type, title, sectionId = null, durationMinutes = null, onProgress = () => {} }) {
-  if (!file) throw new Error("Choose a file before uploading.");
+const isUploadId = (value) => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+
+function pendingUploadKey(moduleId) {
+  const accountId = getStoredSession()?.user?.id;
+  return accountId != null ? "zd_pending_upload:" + accountId + ":" + moduleId : null;
+}
+export function getPendingUploadReference(moduleId) {
+  try {
+    const key = pendingUploadKey(moduleId);
+    const id = key && window.localStorage.getItem(key);
+    return isUploadId(id) ? id : null;
+  } catch { return null; }
+}
+export function rememberPendingUploadReference(moduleId, uploadId) {
+  try {
+    const key = pendingUploadKey(moduleId);
+    if (key && isUploadId(uploadId)) window.localStorage.setItem(key, uploadId);
+  } catch { /* The in-memory editor state still blocks blind retries. */ }
+}
+export function clearPendingUploadReference(moduleId, uploadId) {
+  try {
+    const key = pendingUploadKey(moduleId);
+    if (key && window.localStorage.getItem(key) === uploadId) window.localStorage.removeItem(key);
+  } catch { /* Storage may be disabled. */ }
+}
+
+export async function getUploadReceipt(moduleId, uploadId, token = getApiToken()) {
+  assertUploadSession(token);
+  if (!isUploadId(uploadId)) throw new Error("Invalid upload reference.");
+  try {
+    const response = await apiRequest("admin/training-modules/" + encodeURIComponent(moduleId) + "/uploads/" + encodeURIComponent(uploadId), {
+      method: "GET", auth: token, timeoutMs: 12000,
+    });
+    assertUploadSession(token);
+    return uploadedResource(response, moduleId, uploadId, true);
+  } catch (error) {
+    if (error.status === 404 && getApiToken() === token) return null;
+    throw error;
+  }
+}
+
+// Only the final resource-creating request is reconciled. Chunks do not create
+// resource records. No ambiguous POST is automatically repeated.
+async function confirmFinalUpload(operation, moduleId, uploadId, token) {
+  assertUploadSession(token);
+  try {
+    const response = await operation();
+    assertUploadSession(token);
+    return uploadedResource(response, moduleId, uploadId);
+  } catch (error) {
+    const sessionChanged = getApiToken() !== token;
+    const uncertain = sessionChanged || error.status == null || error.status === 0 || error.status === 408 || error.status >= 500;
+    if (!uncertain) throw error;
+    if (!sessionChanged) {
+      try {
+        const saved = await getUploadReceipt(moduleId, uploadId, token);
+        if (saved) return saved;
+      } catch { /* No receipt is not proof of failure, and never licenses a replay. */ }
+    }
+    error.uploadUncertain = true;
+    error.uploadId = uploadId;
+    throw error;
+  }
+}
+
+export async function uploadTrainingResource({ moduleId, file, type, title, sectionId = null, durationMinutes = null, requiredMinutes = null, uploadId = createUploadId(), onProgress = () => {} }) {
+  if (!file || !file.size) throw new Error("Choose a non-empty file before uploading.");
+  if (file.size > 2147483648) throw new Error("The file exceeds the 2048 MB upload limit.");
+  if (!isUploadId(uploadId)) throw new Error("Invalid upload reference.");
   const token = getApiToken();
   assertUploadSession(token);
-  const details = { type, title: title || file.name.replace(/\.[^.]+$/, ""), section_id: sectionId || "", duration_minutes: durationMinutes || "" };
+  const details = {
+    type, title: title || file.name.replace(/\.[^.]+$/, ""), section_id: sectionId ?? "",
+    duration_minutes: durationMinutes ?? "", required_minutes: requiredMinutes ?? "",
+  };
+  if (Array.from(details.title).length > 255 || Array.from(file.name).length > 255) {
+    throw new Error("Use a file name and display title of no more than 255 characters.");
+  }
 
   if (file.size <= 8 * 1024 * 1024) {
     const form = new FormData();
     Object.entries(details).forEach(([key, value]) => { if (value !== "") form.append(key, String(value)); });
+    form.append("upload_id", uploadId);
     form.append("file", file, file.name);
-    const response = await xhrRequest(`admin/training-modules/${moduleId}/resources/upload`, form, (loaded, total) => onProgress(Math.min(99, Math.round((loaded / total) * 100))), token);
-    assertUploadSession(token);
-    const resource = uploadedResource(response);
+    const resource = await confirmFinalUpload(() => xhrRequest("admin/training-modules/" + moduleId + "/resources/upload", form,
+      (loaded, total) => onProgress(Math.min(99, Math.round((loaded / total) * 100))), token), moduleId, uploadId, token);
     onProgress(100);
     return resource;
   }
 
-  const uploadId = makeUploadId();
   const chunkSize = 5 * 1024 * 1024;
   const totalChunks = Math.ceil(file.size / chunkSize);
   for (let index = 0; index < totalChunks; index += 1) {
@@ -264,33 +344,26 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
     const chunk = file.slice(start, Math.min(file.size, start + chunkSize), file.type || "application/octet-stream");
     const form = new FormData();
     form.append("upload_id", uploadId);
+    form.append("module_id", String(moduleId));
     form.append("chunk_index", String(index));
     form.append("total_chunks", String(totalChunks));
-    form.append("file", chunk, `${file.name}.part`);
-    const response = await xhrRequest("admin/uploads/chunk", form, (loaded) => onProgress(Math.min(99, Math.round(((start + loaded) / file.size) * 100))), token);
+    form.append("file", chunk, file.name + ".part");
+    const response = await xhrRequest("admin/uploads/chunk", form, (loaded, total) =>
+      onProgress(Math.min(99, Math.round(((start + chunk.size * Math.min(1, loaded / total)) / file.size) * 100))), token);
     if (response.stored !== true || response.upload_id !== uploadId || response.chunk_index !== index) {
-      throw new Error("The server did not confirm an upload chunk. Check the module resources before trying again.");
+      throw new Error("The server did not confirm an upload chunk. No resource finalization was requested.");
     }
   }
 
-  assertUploadSession(token);
-  const response = await apiRequest("admin/uploads/complete", {
-    method: "POST",
-    auth: token,
-    timeoutMs: 120000,
+  const resource = await confirmFinalUpload(() => apiRequest("admin/uploads/complete", {
+    method: "POST", auth: token, timeoutMs: 120000,
     body: {
-      upload_id: uploadId,
-      total_chunks: totalChunks,
-      file_name: file.name,
-      module_id: moduleId,
-      type,
-      title: details.title,
-      ...(sectionId ? { section_id: sectionId } : {}),
-      ...(durationMinutes ? { duration_minutes: durationMinutes } : {}),
+      upload_id: uploadId, total_chunks: totalChunks, file_name: file.name, module_id: moduleId, type, title: details.title,
+      ...(sectionId != null ? { section_id: sectionId } : {}),
+      ...(durationMinutes != null ? { duration_minutes: durationMinutes } : {}),
+      ...(requiredMinutes != null ? { required_minutes: requiredMinutes } : {}),
     },
-  });
-  assertUploadSession(token);
-  const resource = uploadedResource(response);
+  }), moduleId, uploadId, token);
   onProgress(100);
   return resource;
 }
