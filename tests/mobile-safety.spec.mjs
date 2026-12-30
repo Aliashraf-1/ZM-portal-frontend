@@ -116,8 +116,8 @@ test('mobile admin drawer and resource editor preserve readable controls at narr
   await mock(page, admin);
   await page.setViewportSize({ width: 320, height: 800 });
   await page.goto('/admin/trainings/42');
-  await expect(page.getByRole('button', { name: 'Resources', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Resources', exact: true }).click();
+  await expect(page.getByRole('tab', { name: 'Resources', exact: true })).toBeVisible();
+  await page.getByRole('tab', { name: 'Resources', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Add resource' })).toBeVisible();
   for (const width of widths) await noOverflow(page, width);
   await page.setViewportSize({ width: 320, height: 800 });
