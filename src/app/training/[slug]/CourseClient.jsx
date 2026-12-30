@@ -6,7 +6,7 @@ import { ArrowLeft, CheckCircle2, Clock3, FileText, Image as ImageIcon, LockKeyh
 import AuthGuard from "@/components/AuthGuard";
 import DocumentReaderCard from "@/components/DocumentReaderCard";
 import { getCurrentUser } from "@/lib/auth";
-import { getTrainingCourse, getTrainingTest, getTrainingTestById, submitTrainingTest, submitTrainingTestById, createSubmissionReference, getTrainingSubmission } from "@/lib/content";
+import { getTrainingCourse, getTrainingTest, getTrainingTestById, submitTrainingTest, submitTrainingTestById, createSubmissionReference, getTrainingSubmission, startTrainingAttempt } from "@/lib/content";
 import { answerMap, applyTrainingHeartbeat, needsTrainingRefresh, normalizeCourse, normalizeTest } from "@/lib/training-state.mjs";
 import { recordTime, getVideoPlayback, saveVideoPosition } from "@/lib/progress";
 import { samplePlayback, mergePlaybackIntervals } from "@/lib/video-playback.mjs";
@@ -254,6 +254,8 @@ function SectionContent({ section }) {
   return <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-md shadow-blue-950/5 backdrop-blur sm:p-6"><h2 className="text-xl font-black text-slate-950">{section.title}</h2><p className="mt-3 text-sm leading-7 text-slate-600"><TranslatableText text={text} /></p></div>;
 }
 
+function decodeSelections(value) { try { const items = JSON.parse(value); return Array.isArray(items) ? items : []; } catch { return []; } }
+
 function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPassed = false }) {
   const [currentTest, setCurrentTest] = useState(() => normalizeTest(test));
   const [answers, setAnswers] = useState({});
@@ -266,6 +268,7 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
   const [reload, setReload] = useState(0);
   const submitting = useRef(false);
   const [pending, setPending] = useState(null);
+  const [clock, setClock] = useState(0);
   const attemptEpoch = useRef(0);
   const ownerKey = () => { const user = getCurrentUser(); return JSON.stringify([user?.id, user?.role, user?.selectedRoleId]); };
   const owner = ownerKey();
@@ -328,12 +331,22 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
   }, [test?.id, test?.isAvailable, courseSlug, reload, owner]);
 
   const questions = currentTest?.questions || [];
+  const deadline = currentTest?.deadlineAt ? Date.parse(currentTest.deadlineAt) : 0;
+  const timed = Number(currentTest?.durationMinutes)>0;
+  const remaining = deadline ? Math.max(0,Math.ceil((deadline-(clock||Date.now()))/1000)) : 0;
+  const timerReady = !timed || (deadline>0&&remaining>0);
+  useEffect(()=>{if(!deadline)return;setClock(Date.now());const interval=window.setInterval(()=>setClock(Date.now()),1000);return()=>window.clearInterval(interval);},[deadline]);
+  async function beginTimedAttempt(){
+    if(submitting.current||!currentTest?.id)return;
+    const epoch=attemptEpoch.current;submitting.current=true;setBusy(true);setError("");
+    try { const loaded=normalizeTest(await startTrainingAttempt(currentTest.id)); if(attemptEpoch.current===epoch&&ownerKey()===owner){if(!loaded?.deadlineAt)throw new Error("The server did not confirm the timed attempt.");setCurrentTest(loaded);setLockedAnswers(loaded.lockedAnswers);setResult(null);setClock(Date.now());} }catch(cause){if(attemptEpoch.current===epoch&&ownerKey()===owner)setError(cause.message||"Could not start the timed attempt.");}finally{if(attemptEpoch.current===epoch&&ownerKey()===owner){submitting.current=false;setBusy(false);}}
+  }
   const locked = (id) => Object.prototype.hasOwnProperty.call(lockedAnswers, String(id));
   const allLocked = questions.length > 0 && questions.every((question) => locked(question.id));
   const attemptsRemain = currentTest?.attemptsRemaining == null || currentTest.attemptsRemaining > 0;
   const canSubmit = !loading && !loadError && currentTest?.isAvailable !== false
     && currentTest?.canSubmit !== false && !currentTest?.configurationError && questions.length > 0 && attemptsRemain;
-  const canRetry = canSubmit && !allLocked && !pending;
+  const canRetry = canSubmit && !allLocked && !pending && result?.status !== "pending_review";
 
   useEffect(() => {
     if (loading || loadError || result || pending || !currentTest || currentTest.isAvailable === false) return;
@@ -341,13 +354,13 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
   }, [answers, loading, loadError, result, pending, currentTest]);
 
   function acceptResult(saved) {
-    if (!saved || typeof saved.passed !== "boolean") throw new Error("The result could not be confirmed.");
+    if (!saved || (typeof saved.passed !== "boolean" && saved.status!=="pending_review")) throw new Error("The result could not be confirmed.");
     writeDraft(null);
     setPending(null);
     const frozen = answerMap(saved.lockedAnswers);
     setLockedAnswers(frozen);
     setCurrentTest((current) => ({ ...current, attemptsUsed: saved.attemptsUsed, attemptsRemaining: saved.attemptsRemaining,
-      canSubmit: saved.attemptsRemaining == null || saved.attemptsRemaining > 0 }));
+      deadlineAt: null, canSubmit: saved.status!=="pending_review" && saved.canSubmit!==false && (saved.attemptsRemaining == null || saved.attemptsRemaining > 0) }));
     setResult(saved);
     setError("");
     onCompleted?.(saved);
@@ -369,13 +382,13 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
 
   async function submit(event) {
     event.preventDefault();
-    if (submitting.current || !canSubmit) return;
+    if (submitting.current || !canSubmit || (!timerReady&&!pending)) return;
     if (pending && pending.signature !== signature(currentTest)) {
       setError("The test configuration changed. Check the existing submission reference; do not resend different answers.");
       return;
     }
     const submitted = pending ? pending.answers : answers;
-    if (questions.some((question) => !String(submitted[question.id] ?? "").trim())) {
+    if (questions.some((question) => !String(submitted[question.id] ?? "").trim() || (question.questionType==="multiple_select" && !decodeSelections(submitted[question.id]).length))) {
       setError("Answer every question before submitting the test.");
       return;
     }
@@ -443,12 +456,12 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
       {(error || currentTest.configurationError) && <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">{error || currentTest.configurationError}{loadError && <button type="button" onClick={() => setReload((value) => value + 1)} className="ml-3 font-bold underline">Reload test</button>}</div>}
       {pending && <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200"><p className="font-bold">Submission confirmation pending</p><p className="mt-1 break-all text-xs">{pending.reference}</p><p className="mt-2">Check the saved attempt before starting another. Your original answers and reference are retained in this tab.</p><button type="button" disabled={busy} onClick={checkSavedAttempt} className="mt-3 min-h-11 rounded-xl border border-amber-300 px-4 font-bold">Check saved attempt</button></div>}
       {!loading && !attemptsRemain && <p className="mt-3 text-sm font-semibold text-slate-600">You have used all the attempts allowed for this test. Your saved result remains available below.</p>}
+      {!loading && !unavailable && timed && !result && !loadError && !currentTest.configurationError && <div className="mt-4 rounded-xl border border-blue-200 p-4 text-sm dark:border-slate-700">{timerReady ? <p role="status">Time remaining: {Math.floor(remaining/60)}:{String(remaining%60).padStart(2,"0")}</p> : <><p>{currentTest.timerExpired || deadline ? "The server deadline has expired. Start a new attempt if allowed." : "This assessment has a "+currentTest.durationMinutes+" minute time limit. Start when ready."}</p><button type="button" disabled={busy||!canSubmit||Boolean(pending)} onClick={beginTimedAttempt} className="mt-3 min-h-11 rounded-xl bg-blue-800 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">Start timed assessment</button></>}</div>}
       {!loading && result && (
         <div className={`mt-4 rounded-2xl border p-4 ${result.passed ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`} role="status">
           <div className="flex flex-wrap items-center gap-3">
-            <span className={`text-base font-black ${result.passed ? "text-emerald-800" : "text-amber-900"}`}>{result.passed ? "Passed" : "Not passed"}</span>
-            <span className="rounded-full bg-white/80 px-3 py-1.5 text-sm font-extrabold text-slate-800">Score {result.score}%</span>
-            <span className="text-xs font-semibold text-slate-600">{result.earnedPoints} / {result.totalPoints} points · Required {result.passPercentage}%</span>
+            <span className={`text-base font-black ${result.passed ? "text-emerald-800" : "text-amber-900"}`}>{result.status==="pending_review" ? "Awaiting manual review" : result.passed ? "Passed" : "Not passed"}</span>
+            {result.status==="pending_review" ? <span className="text-sm">Your answers are saved. Final marks and passing status will appear after administrator review.</span> : <><span className="rounded-full bg-white/80 px-3 py-1.5 text-sm font-extrabold text-slate-800">Score {result.score}%</span><span className="text-xs font-semibold text-slate-600">{result.earnedPoints} / {result.totalPoints} points · Required {result.passPercentage}%</span></>}
           </div>
           <div className="mt-3 flex flex-wrap gap-2 text-xs font-semibold text-slate-600"><span>Attempt {result.attemptNumber ?? "—"}</span>{result.submittedAt && <span>· {new Date(result.submittedAt).toLocaleString()}</span>}{result.attemptsRemaining != null && <span>· {result.attemptsRemaining} attempts remaining</span>}</div>
           <ul className="mt-4 space-y-3">{review.map((item, index) => (
@@ -459,13 +472,13 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
               {typeof item.correctAnswer === "string" && <p className="mt-1 text-slate-700">Correct answer: {item.correctAnswer}</p>}
             </li>
           ))}</ul>
-          {result.reviewUnavailable && <p className="mt-3 text-sm text-slate-600">The score was saved, but detailed question review is unavailable or disabled.</p>}
+          {result.reviewUnavailable && result.status!=="pending_review" && <p className="mt-3 text-sm text-slate-600">The score was saved, but detailed question review is unavailable or disabled.</p>}
           {result.passed && <p className="mt-3 text-sm font-semibold text-emerald-800">{currentTest.placementType === "module" ? (result.courseCompleted ? "Your module is complete." : "Test passed. Complete the module's required learning time to finish it.") : "Test passed."}</p>}
           {!result.passed && canRetry && <button type="button" onClick={reset} className="mt-3 min-h-11 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white">Retry test</button>}
-          {!result.passed && allLocked && <p className="mt-3 text-sm font-semibold text-amber-900">Your submitted answers are locked. Contact an administrator if this attempt needs review.</p>}
+          {!result.passed && result.status!=="pending_review" && allLocked && <p className="mt-3 text-sm font-semibold text-amber-900">Your submitted answers are locked. Contact an administrator if this attempt needs review.</p>}
         </div>
       )}
-      {!loading && !loadError && !unavailable && !result && !currentTest.configurationError && (
+      {!loading && !loadError && !unavailable && !result && !currentTest.configurationError && (timerReady||pending) && (
         <form onSubmit={submit} className="mt-4 space-y-3">
           {questions.map((question, index) => {
             const frozen = locked(question.id);
@@ -480,11 +493,13 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
                     <input type="radio" name={`q-${question.id}-${currentTest.id}`} value={option} checked={answers[question.id] === option} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="h-4 w-4 accent-blue-700" />{option}
                   </label>
                 ))}</div>}
-                {question.questionType === "short_answer" && <label className="mt-3 block"><span className="sr-only">Answer to question {index + 1}</span><input type="text" maxLength={4000} value={answers[question.id] ?? ""} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm" placeholder="Type your answer" autoComplete="off" /></label>}
+                {question.questionType === "multiple_select" && <div className="mt-3 grid gap-2"><p className="text-xs text-slate-500">Select all correct answers.</p>{question.options.map((option)=><label key={option} className="flex min-h-12 items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm dark:border-slate-700 dark:bg-slate-900"><input type="checkbox" checked={decodeSelections(answers[question.id]).includes(option)} onChange={(event)=>{const checked=event.currentTarget.checked;setAnswers((old)=>{const previous=decodeSelections(old[question.id]);const next=checked?[...previous,option]:previous.filter((value)=>value!==option);return {...old,[question.id]:next.length?JSON.stringify(next.sort()):""};});}} className="h-5 w-5 shrink-0 accent-blue-700"/><span className="break-words">{option}</span></label>)}</div>}
+                {["short_answer","fill_blank"].includes(question.questionType) && <label className="mt-3 block"><span className="sr-only">Answer to question {index + 1}</span><input type="text" maxLength={4000} value={answers[question.id] ?? ""} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm" placeholder="Type your answer" autoComplete="off" /></label>}
+                {["long_answer","scenario","case_study","practical","analytical"].includes(question.questionType)&&<label className="mt-3 block"><span className="sr-only">Answer to question {index+1}</span><textarea rows={5} maxLength={4000} value={answers[question.id]??""} onChange={(event)=>{const value=event.currentTarget.value;setAnswers((old)=>({...old,[question.id]:value}));}} className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-slate-700 dark:bg-slate-900" placeholder="Write your answer"/><span className="text-xs text-slate-500">Administrator review is required.</span></label>}
               </fieldset>
             );
           })}
-          <button type="submit" disabled={busy || !canSubmit} className="min-h-12 w-full rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-900/10 disabled:opacity-60 sm:w-auto">{busy ? "Checking answers..." : pending ? "Resend same submission" : "Submit test"}</button>
+          <button type="submit" disabled={busy || !canSubmit || (!timerReady&&!pending)} className="min-h-12 w-full rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-900/10 disabled:opacity-60 sm:w-auto">{busy ? "Checking answers..." : pending ? "Resend same submission" : "Submit test"}</button>
         </form>
       )}
     </section>
@@ -768,6 +783,7 @@ function CourseView({ slug, sectionSlug = null }) {
         <label className="flex items-center gap-2 text-sm">Sort by <select aria-label="Sort documents" value={sort} onChange={(event) => setSort(event.target.value)} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-800"><option value="order">Admin order</option><option value="title">Title</option><option value="progress">Learning time</option></select></label>
       </div>
       {resources.length ? <ResourceSequence resources={resources} course={course} isAdmin={isAdmin} onReadyChange={onResourceReady} onTestCompleted={onTestCompleted} /> : <p className="zd-section-card rounded-xl border p-5 text-sm">{section.resources.length ? "No learning materials match your search." : "This section has no resources yet."}</p>}
+      {section.tests?.map((assessment)=><TestRunner key={assessment.id} test={assessment} courseSlug={course.slug} onCompleted={onTestCompleted}/>)}
       {progressError && <p role="status" className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">{progressError}</p>}
     </section>;
   }
