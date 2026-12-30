@@ -419,11 +419,13 @@ function TrainingTest({ course, onCompleted }) {
   return course.test ? <TestRunner test={course.test} courseSlug={course.slug} onCompleted={onCompleted} alreadyPassed={course.testPassed} /> : null;
 }
 
-function CourseView({ slug }) {
+function CourseView({ slug, sectionSlug = null }) {
   const [course, setCourse] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [progressError, setProgressError] = useState("");
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState("order");
   const courseRef = useRef(null);
   const pageEpoch = useRef(0);
   const refreshEpoch = useRef(0);
@@ -536,7 +538,7 @@ function CourseView({ slug }) {
       observer.disconnect();
       visibleResources.current.clear();
     };
-  }, [course?.slug, resourceSignature, loading]);
+  }, [course?.slug, resourceSignature, loading, sectionSlug, search, sort]);
 
   // This is the page's only heartbeat. A second PDF timer used to compete with it for
   // the same elapsed seconds. Attribute each visible interval once and flush on a scope change.
@@ -548,18 +550,26 @@ function CourseView({ slug }) {
     let mounted = true;
     let lastTick = performance.now();
     let segment = null;
+    let playbackSample = null;
     const queue = [];
     let sending = false;
 
     const scope = () => {
       const current = courseRef.current;
       if (!current || current.slug !== courseSlug || userScope() !== initialScope || document.visibilityState !== "visible") return null;
-      const allResources = [
-        ...current.resources.map((resource) => ({ resource, section: null })),
-        ...current.sections.flatMap((section) => section.resources.map((resource) => ({ resource, section }))),
-      ];
+      const allResources = sectionSlug
+        ? current.sections.filter((section) => section.slug === sectionSlug).flatMap((section) => section.resources.map((resource) => ({ resource, section })))
+        : current.resources.map((resource) => ({ resource, section: null }));
       // A focused native dialog makes the underlying cards inert; choose the
       // actual open PDF rather than whichever underlying card intersects most.
+      const videoDialog = document.querySelector("dialog[data-video-reader-id][open]");
+      if (videoDialog) {
+        const videoId = videoDialog.getAttribute("data-video-reader-id");
+        const item = allResources.find(({ resource }) => String(resource.id) === videoId && resource.type === "video" && resource.isUnlocked !== false);
+        const element = videoDialog.querySelector("video");
+        if (!item || !element) return null;
+        return { key: "resource:" + videoId, resourceId: item.resource.id, sectionSlug: item.section?.slug || null, element };
+      }
       const readerId = document.querySelector("dialog[data-pdf-reader-id][open]")?.getAttribute("data-pdf-reader-id");
       if (readerId != null) {
         const item = allResources.find(({ resource }) => String(resource.id) === readerId && resource.type === "pdf" && resource.isUnlocked !== false);
@@ -569,11 +579,16 @@ function CourseView({ slug }) {
       const candidates = allResources.filter(({ resource }) => resource.isUnlocked !== false && visibleResources.current.has(String(resource.id)));
       candidates.sort((left, right) => (visibleResources.current.get(String(right.resource.id)) || 0) - (visibleResources.current.get(String(left.resource.id)) || 0));
       const selected = candidates[0];
-      if (!selected) return { key: "course", resourceId: null, sectionSlug: null };
+      if (!selected) {
+        const text = [...document.querySelectorAll("[data-learning-text]")].find((node) => node.textContent.trim() && node.getBoundingClientRect().bottom > 0 && node.getBoundingClientRect().top < window.innerHeight);
+        const bounds = text?.getBoundingClientRect();
+        if (!text || !text.textContent.trim() || !bounds || bounds.bottom <= 0 || bounds.top >= window.innerHeight) return null;
+        return { key: sectionSlug ? "section:" + sectionSlug : "course", resourceId: null, sectionSlug };
+      }
       const { resource, section } = selected;
       const id = String(resource.id);
       if (resource.type === "pdf" && !readyResources.current.get(id)) return null;
-      if (resource.type === "video" && !playingVideos.current.has(id)) return null;
+      if (resource.type === "video") return null; // only an open, qualifying native video earns time
       return { key: `resource:${id}`, resourceId: resource.id, sectionSlug: section?.slug || null };
     };
 
@@ -587,7 +602,7 @@ function CourseView({ slug }) {
           const controller = new AbortController();
           const timeout = window.setTimeout(() => controller.abort(), 20000);
           try {
-            const saved = await recordTime(courseSlug, pending.seconds, pending.sectionSlug, pending.resourceId, { keepalive: true, signal: controller.signal });
+            const saved = await recordTime(courseSlug, pending.seconds, pending.sectionSlug, pending.resourceId, { keepalive: true, signal: controller.signal, videoIntervals: pending.videoIntervals, videoPositionMs: pending.videoPositionMs });
             if (mounted && userScope() === initialScope) {
               const shouldRefresh = needsTrainingRefresh(courseRef.current, saved);
               setCourse((current) => applyTrainingHeartbeat(current, saved));
@@ -609,8 +624,8 @@ function CourseView({ slug }) {
     const enqueue = (keepFraction = false) => {
       if (!segment) return;
       const seconds = Math.min(120, Math.floor(segment.seconds));
-      if (seconds > 0) queue.push({ ...segment, seconds });
-      segment = keepFraction ? { ...segment, seconds: segment.seconds - seconds } : null;
+      if (seconds > 0) queue.push({ key: segment.key, resourceId: segment.resourceId, sectionSlug: segment.sectionSlug, seconds, videoIntervals: segment.videoIntervals, videoPositionMs: segment.videoPositionMs });
+      segment = keepFraction && !segment.videoIntervals ? { ...segment, seconds: segment.seconds - seconds } : null;
       if (queue.length) void send();
     };
 
@@ -620,8 +635,25 @@ function CourseView({ slug }) {
       const elapsed = Math.max(0, Math.min(2, (now - lastTick) / 1000));
       lastTick = now;
       const active = scope();
-      if (!active) { enqueue(); return; }
+      if (!active) { playbackSample = null; enqueue(); return; }
       if (segment && segment.key !== active.key) enqueue();
+      if (active.element) {
+        const video = active.element;
+        const sample = samplePlayback(playbackSample, {
+          key: active.key, now, currentTime: video.currentTime, paused: video.paused,
+          seeking: video.seeking, ended: video.ended, readyState: video.readyState,
+          playbackRate: video.playbackRate, epoch: video.dataset.playbackEpoch,
+        });
+        playbackSample = sample.state;
+        if (!sample.interval) { enqueue(); return; }
+        segment ||= { key: active.key, resourceId: active.resourceId, sectionSlug: active.sectionSlug, seconds: 0, videoIntervals: [] };
+        segment.videoIntervals = mergePlaybackIntervals(segment.videoIntervals, sample.interval);
+        segment.videoPositionMs = sample.interval.end;
+        segment.seconds += (sample.interval.end - sample.interval.start) / 1000;
+        if (segment.seconds >= 15) enqueue();
+        return;
+      }
+      playbackSample = null;
       segment ||= { ...active, seconds: 0 };
       segment.seconds += elapsed;
       if (segment.seconds >= 15) enqueue(true);
@@ -629,6 +661,7 @@ function CourseView({ slug }) {
 
     const onVisibility = () => {
       lastTick = performance.now();
+      playbackSample = null;
       if (document.visibilityState !== "visible") enqueue();
     };
     const onPageHide = () => enqueue();
@@ -642,7 +675,7 @@ function CourseView({ slug }) {
       window.removeEventListener("pagehide", onPageHide);
       enqueue();
     };
-  }, [course?.slug, isAdmin, refreshCourse, loading]);
+  }, [course?.slug, isAdmin, refreshCourse, loading, sectionSlug]);
 
   const onTestCompleted = (result) => {
     setCourse((current) => current ? {
@@ -657,6 +690,28 @@ function CourseView({ slug }) {
 
   if (loading) return <div className="mx-auto min-h-[55vh] max-w-5xl px-4 py-20 text-center text-sm font-semibold text-slate-500">Loading training...</div>;
   if (!course) return <section className="mx-auto max-w-4xl px-4 py-12"><div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800" role="alert">{error || "Training not found."}</div><Link href="/training" className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white/80 px-4 py-2.5 text-sm font-semibold text-slate-700"><ArrowLeft size={15} /> Back to training</Link></section>;
+
+  if (sectionSlug) {
+    const section = course.sections.find((item) => item.slug === sectionSlug);
+    const back = "/training/" + encodeURIComponent(course.slug);
+    if (!section) return <section className="mx-auto max-w-5xl px-4 py-10"><p role="alert" className="zd-section-card rounded-xl border p-5">This section is unavailable for your selected role or has been unpublished.</p><Link href={back} className="mt-4 inline-flex min-h-11 items-center gap-2 font-bold text-blue-700"><ArrowLeft size={16} /> Back to module</Link></section>;
+    const resources = section.resources.filter((resource) => resource.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+    if (sort === "title") resources.sort((a, b) => a.title.localeCompare(b.title));
+    if (sort === "progress") resources.sort((a, b) => b.progressSeconds - a.progressSeconds);
+    return <section className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
+      <nav aria-label="Breadcrumb" className="mb-5 flex flex-wrap gap-2 text-sm text-slate-500 dark:text-slate-400"><Link href="/training">Training</Link><span aria-hidden="true">/</span><Link href={back}>{course.title}</Link><span aria-hidden="true">/</span><span aria-current="page" className="font-semibold">{section.title}</span></nav>
+      <Link href={back} className="mb-5 inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold dark:border-slate-700"><ArrowLeft size={16} /> Back to module</Link>
+      <p className="text-xs font-bold uppercase tracking-widest text-blue-700 dark:text-blue-300">Section learning library</p><h1 className="mt-2 text-3xl font-extrabold text-slate-950 dark:text-white">{section.title}</h1>
+      <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{section.resources.length} learning materials · Select an available item to open its reader.</p>
+      {section.content.trim() && <div data-learning-text="section" className="mt-5"><SectionContent section={section} /></div>}
+      <div className="zd-section-card my-6 flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row">
+        <label className="min-w-0 flex-1"><span className="sr-only">Search documents</span><input aria-label="Search documents" className="min-h-11 w-full rounded-xl border border-slate-200 bg-transparent px-3 dark:border-slate-700" placeholder="Search PDFs, videos and images" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+        <label className="flex items-center gap-2 text-sm">Sort by <select aria-label="Sort documents" value={sort} onChange={(event) => setSort(event.target.value)} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-800"><option value="order">Admin order</option><option value="title">Title</option><option value="progress">Learning time</option></select></label>
+      </div>
+      {resources.length ? <ResourceSequence resources={resources} course={course} isAdmin={isAdmin} onReadyChange={onResourceReady} onTestCompleted={onTestCompleted} /> : <p className="zd-section-card rounded-xl border p-5 text-sm">{section.resources.length ? "No learning materials match your search." : "This section has no resources yet."}</p>}
+      {progressError && <p role="status" className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">{progressError}</p>}
+    </section>;
+  }
 
   const targetMinutes = Math.max(0, Number(course.estimatedMinutes || 0));
   const progressPercent = targetMinutes === 0 ? 100 : Math.min(100, Math.round((Number(course.progressSeconds || 0) / (targetMinutes * 60)) * 100));
@@ -675,7 +730,7 @@ function CourseView({ slug }) {
       <header className="animate-fade-up relative mt-4 overflow-hidden rounded-2xl border border-white/80 bg-white/80 p-5 shadow-xl shadow-blue-950/5 backdrop-blur sm:p-8">
         <div className="absolute -right-20 -top-28 h-72 w-72 rounded-full bg-cyan-100/60 blur-3xl" />
         <div className="relative grid gap-6 md:grid-cols-[1fr_230px] md:items-start">
-          <div className="flex min-w-0 items-start gap-4"><span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-50 to-cyan-100 text-blue-700 sm:h-16 sm:w-16"><CourseIcon name={course.icon} className="h-8 w-8" /></span><div className="min-w-0"><p className="text-xs font-bold uppercase tracking-[0.17em] text-blue-700">Training module</p><h1 className="mt-1 break-words text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">{course.title}</h1><p className="mt-3 bg-gradient-to-r from-blue-700 via-blue-600 to-cyan-600 bg-clip-text text-2xl font-black leading-tight text-transparent sm:text-3xl">{course.heroHeading || course.title}</p><p className="mt-3 max-w-3xl whitespace-pre-line text-sm font-semibold leading-7 text-slate-700 sm:text-base">{course.heroDescription || ""}</p>{course.overview && <p className="mt-3 max-w-3xl whitespace-pre-line text-sm leading-7 text-slate-600">{course.overview}</p>}</div></div>
+          <div className="flex min-w-0 items-start gap-4"><span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-50 to-cyan-100 text-blue-700 sm:h-16 sm:w-16"><CourseIcon name={course.icon} className="h-8 w-8" /></span><div className="min-w-0"><p className="text-xs font-bold uppercase tracking-[0.17em] text-blue-700">Training module</p><h1 className="mt-1 break-words text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">{course.title}</h1><p className="mt-3 bg-gradient-to-r from-blue-700 via-blue-600 to-cyan-600 bg-clip-text text-2xl font-black leading-tight text-transparent sm:text-3xl">{course.heroHeading || course.title}</p><p data-learning-text="course" className="mt-3 max-w-3xl whitespace-pre-line text-sm font-semibold leading-7 text-slate-700 sm:text-base">{course.heroDescription || ""}</p>{course.overview && <p data-learning-text="course" className="mt-3 max-w-3xl whitespace-pre-line text-sm leading-7 text-slate-600">{course.overview}</p>}</div></div>
           {!isAdmin && <div className="rounded-2xl border border-blue-100 bg-blue-50/80 p-4 sm:p-5"><div className="flex items-center justify-between gap-2"><p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-blue-700"><Clock3 size={14} /> Time spent</p>{course.isCompleted ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-800"><CheckCircle2 size={13} /> Complete</span> : <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-slate-600">In progress</span>}</div><p className="mt-2 text-xl font-black text-slate-900">{formatMinutes(course.progressSeconds)} <span className="text-sm font-semibold text-slate-500">/ {targetMinutes} min</span></p><div className="mt-3 h-2.5 overflow-hidden rounded-full bg-white"><div className={`h-full rounded-full transition-all duration-700 ${course.timeCompleted ? "bg-emerald-500" : "bg-gradient-to-r from-blue-700 to-cyan-500"}`} style={{ width: `${progressPercent}%` }} /></div><p className="mt-2 text-xs leading-5 text-slate-500">{course.testRequired ? (course.testPassed ? "Test passed · " : "Pass the test and ") : ""}{course.timeCompleted ? "Time requirement met" : "Time is saved while this page is open"}</p></div>}
         </div>
       </header>
@@ -706,19 +761,14 @@ function CourseView({ slug }) {
       {sections.length > 0 && <section className="mt-8 space-y-3" aria-label="Training sections">
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700 dark:text-blue-300">Learning library</p><h2 className="mt-1 text-2xl font-extrabold text-slate-950 dark:text-slate-100">Explore by section</h2></div><span className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-500 dark:border-slate-700 dark:text-slate-300">{sections.length} sections</span></div>
         {sections.map((section) => {
-          const pdfCount = (section.resources || []).filter((resource) => resource.type === "pdf").length;
-          return <details key={section.id || section.slug} className="zd-section-card group overflow-hidden rounded-2xl border" open={sections.length === 1 ? true : undefined}>
-            <summary className="flex cursor-pointer list-none items-center gap-4 p-4 transition hover:bg-blue-50/50 dark:hover:bg-slate-800/70 sm:p-5">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-300"><FileText size={22} /></div>
-              <div className="min-w-0 flex-1"><h3 className="text-base font-bold text-slate-950 dark:text-white">{section.title}</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{section.resources?.length || 0} learning materials · {pdfCount} PDF documents</p></div>
-              <span className="text-sm font-semibold text-blue-700 dark:text-blue-300 group-open:hidden">Browse</span><span className="hidden text-sm font-semibold text-blue-700 dark:text-blue-300 group-open:inline">Close</span>
-            </summary>
-            {pdfCount > 0 && <div className="border-t border-slate-100 px-4 py-2 dark:border-slate-800"><Link href={`/training/${encodeURIComponent(course.slug)}/sections/${encodeURIComponent(section.slug)}`} className="inline-flex min-h-10 items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-slate-800"><FileText size={16} /> Browse {pdfCount} PDF {pdfCount === 1 ? "document" : "documents"} in this section <span aria-hidden="true">→</span></Link></div>}
-            <div className="space-y-4 border-t border-slate-200 p-4 dark:border-slate-700 sm:p-5">
-              <SectionContent section={section} />
-              {section.resources?.length > 0 && <ResourceSequence resources={section.resources} course={course} isAdmin={isAdmin} onReadyChange={onResourceReady} onTestCompleted={onTestCompleted} />}
-            </div>
-          </details>;
+          const pdfCount = section.resources.filter((resource) => resource.type === "pdf").length;
+          const videoCount = section.resources.filter((resource) => resource.type === "video").length;
+          const completed = section.resources.filter((resource) => resource.isCompleted).length;
+          return <Link key={section.id || section.slug} href={"/training/" + encodeURIComponent(course.slug) + "/sections/" + encodeURIComponent(section.slug)} className="zd-section-card flex min-h-24 items-center gap-4 rounded-2xl border p-4 transition hover:border-blue-400 sm:p-5">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-300"><FileText size={22} /></span>
+            <div className="min-w-0 flex-1"><h3 className="font-bold text-slate-950 dark:text-white">{section.title}</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{pdfCount} PDFs · {videoCount} videos · {completed}/{section.resources.length} complete</p></div>
+            <span className="shrink-0 text-sm font-semibold text-blue-700 dark:text-blue-300">Open →</span>
+          </Link>;
         })}
       </section>}
       {!sections.length && course.overview && <section className="mt-8"><SectionContent section={{ title: "Module overview", content: course.overview, sectionType: "paragraph" }} /></section>}
@@ -739,6 +789,6 @@ function CourseView({ slug }) {
   );
 }
 
-export default function CourseClient({ slug }) {
-  return <AuthGuard><CourseView slug={slug} /></AuthGuard>;
+export default function CourseClient({ slug, sectionSlug = null }) {
+  return <AuthGuard><CourseView key={slug + ":" + (sectionSlug || "")} slug={slug} sectionSlug={sectionSlug} /></AuthGuard>;
 }
