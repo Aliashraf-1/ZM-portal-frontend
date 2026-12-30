@@ -346,7 +346,8 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
   const attemptsRemain = currentTest?.attemptsRemaining == null || currentTest.attemptsRemaining > 0;
   const canSubmit = !loading && !loadError && currentTest?.isAvailable !== false
     && currentTest?.canSubmit !== false && !currentTest?.configurationError && questions.length > 0 && attemptsRemain;
-  const canRetry = canSubmit && !allLocked && !pending && result?.status !== "pending_review";
+  const canStartTimed = !loading && !loadError && currentTest?.isAvailable !== false && currentTest?.canSubmit !== false && !currentTest?.configurationError && attemptsRemain;
+  const canRetry = (canSubmit || (timed && canStartTimed)) && !allLocked && !pending && result?.status !== "pending_review";
 
   useEffect(() => {
     if (loading || loadError || result || pending || !currentTest || currentTest.isAvailable === false) return;
@@ -456,7 +457,7 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
       {(error || currentTest.configurationError) && <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">{error || currentTest.configurationError}{loadError && <button type="button" onClick={() => setReload((value) => value + 1)} className="ml-3 font-bold underline">Reload test</button>}</div>}
       {pending && <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200"><p className="font-bold">Submission confirmation pending</p><p className="mt-1 break-all text-xs">{pending.reference}</p><p className="mt-2">Check the saved attempt before starting another. Your original answers and reference are retained in this tab.</p><button type="button" disabled={busy} onClick={checkSavedAttempt} className="mt-3 min-h-11 rounded-xl border border-amber-300 px-4 font-bold">Check saved attempt</button></div>}
       {!loading && !attemptsRemain && <p className="mt-3 text-sm font-semibold text-slate-600">You have used all the attempts allowed for this test. Your saved result remains available below.</p>}
-      {!loading && !unavailable && timed && !result && !loadError && !currentTest.configurationError && <div className="mt-4 rounded-xl border border-blue-200 p-4 text-sm dark:border-slate-700">{timerReady ? <p role="status">Time remaining: {Math.floor(remaining/60)}:{String(remaining%60).padStart(2,"0")}</p> : <><p>{currentTest.timerExpired || deadline ? "The server deadline has expired. Start a new attempt if allowed." : "This assessment has a "+currentTest.durationMinutes+" minute time limit. Start when ready."}</p><button type="button" disabled={busy||!canSubmit||Boolean(pending)} onClick={beginTimedAttempt} className="mt-3 min-h-11 rounded-xl bg-blue-800 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">Start timed assessment</button></>}</div>}
+      {!loading && !unavailable && timed && !result && !loadError && !currentTest.configurationError && <div className="mt-4 rounded-xl border border-blue-200 p-4 text-sm dark:border-slate-700">{timerReady ? <p role="status">Time remaining: {Math.floor(remaining/60)}:{String(remaining%60).padStart(2,"0")}</p> : <><p>{currentTest.timerExpired || deadline ? "The server deadline has expired. Start a new attempt if allowed." : "This assessment has a "+currentTest.durationMinutes+" minute time limit. Start when ready."}</p><button type="button" disabled={busy||!canStartTimed||Boolean(pending)} onClick={beginTimedAttempt} className="mt-3 min-h-11 rounded-xl bg-blue-800 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">Start timed assessment</button></>}</div>}
       {!loading && result && (
         <div className={`mt-4 rounded-2xl border p-4 ${result.passed ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`} role="status">
           <div className="flex flex-wrap items-center gap-3">
@@ -470,6 +471,8 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
               <p className="mt-1 text-slate-600">Your answer: {typeof item.answer === "string" ? item.answer : "Unavailable"}</p>
               <p className={`mt-1 font-semibold ${item.isCorrect === true ? "text-emerald-700" : "text-rose-700"}`}>{item.isCorrect === true ? "Correct" : item.isCorrect === false ? "Incorrect" : "Result unavailable"}{Number.isFinite(item.points) ? ` · ${item.earnedPoints} / ${item.points} points` : ""}</p>
               {typeof item.correctAnswer === "string" && <p className="mt-1 text-slate-700">Correct answer: {item.correctAnswer}</p>}
+              {item.explanation && <p className="mt-1 text-sm text-slate-600">Explanation: {item.explanation}</p>}
+              {item.reviewFeedback && <p className="mt-1 text-sm text-slate-600">Review: {item.reviewFeedback}</p>}
             </li>
           ))}</ul>
           {result.reviewUnavailable && result.status!=="pending_review" && <p className="mt-3 text-sm text-slate-600">The score was saved, but detailed question review is unavailable or disabled.</p>}
