@@ -67,7 +67,7 @@ export async function proxyModuleRead(request, {
     if (upstream.status >= 400 && upstream.status < 500) {
       const fallback = upstream.status === 401 ? "Your session has expired. Please sign in again."
         : "The module API rejected this request (" + upstream.status + ").";
-      return reply({ message: object && typeof data.message === "string" ? data.message : fallback }, upstream.status);
+      return reply({ message: object && [401, 403, 404, 422, 429].includes(upstream.status) && typeof data.message === "string" ? data.message.slice(0, 300) : fallback }, upstream.status);
     }
     return reply({ message: "The module API is temporarily unavailable (HTTP " + upstream.status + ")." }, 502);
   }
