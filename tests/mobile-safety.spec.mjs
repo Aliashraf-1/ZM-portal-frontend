@@ -30,13 +30,14 @@ function pdfBytes() {
   return Buffer.from(result);
 }
 
-async function mock(page, user = learner) {
+async function mock(page, user = learner, custom = null) {
   await page.addInitScript((account) => {
     localStorage.setItem('zd_auth', JSON.stringify({ token: 'mobile-fixture-token', user: account }));
     localStorage.setItem('zd_theme', 'light');
   }, user);
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (custom && await custom(route, path)) return;
     if (path === '/api/auth/me') return route.fulfill({ json: { user } });
     if (path === '/api/training/courses') return route.fulfill({ json: { courses: [course] } });
     if (path === '/api/training/courses/mobile-check') return route.fulfill({ json: { course } });
@@ -129,4 +130,44 @@ test('mobile admin drawer and resource editor preserve readable controls at narr
   await expect(drawer.getByRole('link', { name: 'Roles' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(drawer).toHaveCount(0);
+});
+
+test('mobile file form recovers a committed PDF after an HTML acknowledgement and list refresh failure', async ({ page }) => {
+  let uploads = 0;
+  let receipts = 0;
+  let reference = null;
+  const saved = { id: 99, module_id: 42, title: 'Recovered lesson', type: 'pdf', source: 'upload', required_minutes: 9, section_id: null };
+  await mock(page, admin, async (route, path) => {
+    if (path === '/api/admin/training-modules/42/resources/upload') {
+      uploads++;
+      reference = route.request().headers()['x-request-id'];
+      expect(reference).toMatch(/^[0-9a-f-]{36}$/i);
+      expect(route.request().postDataBuffer().toString()).toContain('name="required_minutes"');
+      await route.fulfill({ status: 200, contentType: 'text/html', body: '<html>Proxy acknowledgement</html>' });
+      return true;
+    }
+    if (reference && path === '/api/admin/training-modules/42/uploads/' + reference) {
+      receipts++;
+      await route.fulfill({ json: { resource: saved } });
+      return true;
+    }
+    if (uploads && path === '/api/admin/training-modules/42/resources') {
+      await route.fulfill({ status: 503, json: { message: 'Resource list temporarily unavailable' } });
+      return true;
+    }
+    return false;
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/admin/trainings/42');
+  await page.getByRole('tab', { name: 'Resources', exact: true }).click();
+  await page.getByLabel('Resource type', { exact: true }).selectOption('pdf');
+  await page.getByLabel('Source', { exact: true }).selectOption('upload');
+  await page.getByLabel(/Required learning time/).fill('9');
+  await page.locator('input[type="file"]').setInputFiles({ name: 'mobile sample.pdf', mimeType: 'application/pdf', buffer: pdfBytes() });
+  await page.getByRole('button', { name: 'Add resource' }).click();
+  await expect(page.getByText(/Upload complete.*resource list could not be refreshed/)).toBeVisible();
+  await expect(page.locator('input[value="Recovered lesson"]')).toBeVisible();
+  expect(uploads).toBe(1);
+  expect(receipts).toBe(1);
+  await noOverflow(page, 390);
 });
