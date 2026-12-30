@@ -3,14 +3,13 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, CheckCircle2, Clock3, FileText, Image as ImageIcon, LockKeyhole, Maximize2, PlayCircle, ShieldCheck, X } from "lucide-react";
-import { VideoPlayer } from "vidflowx";
-import "vidflowx/styles.css";
 import AuthGuard from "@/components/AuthGuard";
 import DocumentReaderCard from "@/components/DocumentReaderCard";
 import { getCurrentUser } from "@/lib/auth";
 import { getTrainingCourse, getTrainingTest, getTrainingTestById, submitTrainingTest, submitTrainingTestById } from "@/lib/content";
 import { answerMap, applyTrainingHeartbeat, needsTrainingRefresh, normalizeCourse, normalizeTest } from "@/lib/training-state.mjs";
-import { recordTime } from "@/lib/progress";
+import { recordTime, getVideoPlayback, saveVideoPosition } from "@/lib/progress";
+import { samplePlayback, mergePlaybackIntervals } from "@/lib/video-playback.mjs";
 import { translateToUrdu } from "@/lib/translator";
 import { CourseIcon } from "@/lib/icons";
 
@@ -93,122 +92,106 @@ function TranslatableText({ text, className = "", children, bilingual = true }) 
   );
 }
 
-// ---- Single-video-at-a-time controller (#3) ----
-// A module-level registry shared by every <VideoResource> on the page. When one video starts
-// playing, every other registered video on the page is paused. This fixes the bug where
-// multiple videos could play simultaneously.
-const videoRegistry = new Map();
-let activeVideoKey = null;
+// Native, lazily mounted media. One top-layer reader prevents competing
+// playback; capture-phase events also pause any other mounted native player.
+function VideoResource({ resource, isAdmin = false }) {
+  const [open, setOpen] = useState(false);
+  const [src, setSrc] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [buffering, setBuffering] = useState(false);
+  const dialog = useRef(null);
+  const video = useRef(null);
+  const opener = useRef(null);
+  const owner = useRef(null);
+  const epoch = useRef(0);
+  const lastPosition = useRef(null);
+  const locked = !isAdmin && resource.isUnlocked === false;
+  const required = Math.max(0, Number(resource.requiredMinutes || 0) * 60);
+  const recorded = Math.max(0, Number(resource.progressSeconds || 0));
+  const pauseOthers = (current) => document.querySelectorAll("video").forEach((element) => { if (element !== current && !element.paused) element.pause(); });
+  const breakPlayback = (element) => { if (element) element.dataset.playbackEpoch = String(++epoch.current); };
 
-function pauseVideo(key) {
-  const entry = videoRegistry.get(key);
-  if (!entry) return;
-  try {
-    const el = entry.api?.getVideoElement?.();
-    if (el && typeof el.pause === "function") el.pause();
-  } catch {
-    // ignore
-  }
-}
+  const persist = useCallback((element) => {
+    if (isAdmin || !element || !Number.isFinite(element.currentTime) || element.readyState < 1 || getCurrentUser()?.id !== owner.current) return;
+    const position = Math.round(element.currentTime * 1000);
+    if (lastPosition.current === position) return;
+    lastPosition.current = position;
+    saveVideoPosition(resource.id, position).catch(() => { lastPosition.current = null; });
+  }, [isAdmin, resource.id]);
 
-function pauseAllExcept(callerKey) {
-  videoRegistry.forEach((entry, key) => {
-    if (key !== callerKey) pauseVideo(key);
-  });
-}
+  const close = useCallback(() => {
+    const element = video.current;
+    if (element) { persist(element); element.pause(); }
+    setOpen(false);
+    window.requestAnimationFrame(() => opener.current?.focus());
+  }, [persist]);
 
-function useVideoController(resourceId) {
-  const playerRef = useRef(null);
-
-  const register = useCallback((api) => {
-    playerRef.current = api;
-    videoRegistry.set(resourceId, { api });
-    return () => {
-      if (videoRegistry.get(resourceId)?.api === api) videoRegistry.delete(resourceId);
-      if (playerRef.current === api) playerRef.current = null;
-      if (activeVideoKey === resourceId) {
-        activeVideoKey = null;
+  useEffect(() => {
+    if (!open || locked) return undefined;
+    let alive = true;
+    owner.current = getCurrentUser()?.id;
+    lastPosition.current = null;
+    setError(""); setLoading(true); setSrc("");
+    const modal = dialog.current;
+    if (modal && !modal.open) modal.showModal();
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    pauseOthers(null);
+    const load = resource.playbackTicketRequired ? getVideoPlayback(resource.id) : Promise.resolve(safeUrl(resource.url));
+    Promise.resolve(load).then((url) => {
+      if (!alive) return;
+      if (!url) throw new Error("This video has no playable source.");
+      setSrc(url);
+    }).catch((cause) => { if (alive) setError(cause.message || "Could not open this video."); })
+      .finally(() => { if (alive) setLoading(false); });
+    const pauseHidden = () => {
+      if (document.visibilityState !== "visible") {
+        if (video.current) { persist(video.current); video.current.pause(); breakPlayback(video.current); }
       }
     };
-  }, [resourceId]);
+    const pageHide = () => { if (video.current) { persist(video.current); video.current.pause(); } };
+    document.addEventListener("visibilitychange", pauseHidden);
+    window.addEventListener("pagehide", pageHide);
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", pauseHidden);
+      window.removeEventListener("pagehide", pageHide);
+      if (video.current) { persist(video.current); video.current.pause(); video.current.removeAttribute("src"); video.current.load(); }
+      if (modal?.open) modal.close();
+      document.body.style.overflow = overflow;
+    };
+  }, [open, locked, resource.id, resource.url, resource.playbackTicketRequired, persist]);
 
-  const requestPlay = useCallback(() => {
-    if (activeVideoKey && activeVideoKey !== resourceId) {
-      pauseAllExcept(resourceId);
-    }
-    activeVideoKey = resourceId;
-  }, [resourceId]);
+  useEffect(() => { if (locked) setOpen(false); }, [locked]);
 
-  return { playerRef, register, requestPlay };
-}
-
-function VideoResource({ resource, isAdmin = false }) {
-  const { playerRef, register, requestPlay } = useVideoController(resource.id);
-  const [volume, setVolume] = useState(1);
-  const [error, setError] = useState("");
-  const url = safeUrl(resource.url);
-  // Admins never see locked logic — every resource is unlocked for them.
-  const locked = !isAdmin && resource.isUnlocked === false;
-  const requiredMinutes = Number(resource.requiredMinutes || 0);
-  const progressSeconds = Number(resource.progressSeconds || 0);
-
-  if (!url) return <div className="rounded-xl bg-rose-50 p-4 text-sm text-rose-700">This video URL is invalid or unavailable.</div>;
-
-  const syncVolume = () => {
-    const video = playerRef.current?.getVideoElement?.();
-    if (video && Number.isFinite(video.volume)) setVolume(video.volume);
+  const resume = (event) => {
+    const element = event.currentTarget;
+    const position = Number(resource.videoPositionMs || 0) / 1000;
+    if (Number.isFinite(element.duration) && position > 0 && position < element.duration - 0.5) element.currentTime = position;
+    breakPlayback(element);
   };
 
-  return (
-    <article className="overflow-hidden rounded-2xl border border-white/80 bg-white/80 shadow-lg shadow-blue-950/5 backdrop-blur">
-      <div className="flex items-center gap-2 px-4 pt-4 text-xs font-bold uppercase tracking-[0.16em] text-blue-700"><PlayCircle size={15} /> Video lesson</div>
-      <div className="mt-3 aspect-video w-full overflow-hidden bg-slate-950">
-        {locked ? (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-slate-900 text-slate-400"><LockKeyhole size={28} /><span className="text-xs font-semibold">Locked — complete the previous resource</span></div>
-        ) : (
-          <VideoPlayer
-            ref={register}
-            src={url}
-            controls
-            keyboardShortcuts
-            seekStep={10}
-            playbackSpeeds={[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]}
-            aspectRatio="16:9"
-            width="100%"
-            height="100%"
-            responsive
-            playsInline
-            preload="metadata"
-            theme={{ mode: "dark", colors: { primary: "#2563eb", progressFilled: "#06b6d4" }, borderRadius: 10 }}
-            onError={() => setError("The video could not be loaded. Check the file or source URL.")}
-            onPlay={requestPlay}
-            onVolumeChange={syncVolume}
-          />
-        )}
+  return <>
+    <article className="zd-document-card rounded-2xl border p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-3 sm:flex-nowrap">
+        <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-300"><PlayCircle size={23} /></span>
+        <div className="min-w-0 flex-1"><p className="text-xs font-bold uppercase tracking-widest text-blue-700 dark:text-blue-300">Video lesson</p><h3 className="mt-1 break-words font-bold text-slate-900 dark:text-white">{resource.title}</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{resource.durationMinutes ? resource.durationMinutes + " min video · " : ""}{required ? formatMinutes(recorded) + " / " + formatMinutes(required) + " min watched" : "Reference material"}{resource.isCompleted && required > 0 ? " · Completed" : ""}</p></div>
+        <button ref={opener} type="button" disabled={locked} onClick={() => setOpen(true)} aria-label={"Open " + resource.title} className="min-h-11 w-full rounded-xl bg-blue-800 px-4 py-2 text-sm font-bold text-white disabled:opacity-50 sm:w-auto">Play video</button>
       </div>
-      {locked && (
-        <div className="mx-4 mb-3 flex items-center gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
-          <LockKeyhole size={14} /> Complete the previous resource to unlock this video.
-        </div>
-      )}
-      <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0"><h3 className="truncate text-sm font-extrabold text-slate-900">{resource.title}</h3>
-          {!isAdmin && (
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              {resource.durationMinutes && <span>{resource.durationMinutes} min</span>}
-              {requiredMinutes > 0 && <span className="inline-flex items-center gap-1"><Clock3 size={12} /> {formatMinutes(requiredMinutes * 60)} required</span>}
-              {progressSeconds > 0 && <span className="text-blue-700">{formatMinutes(progressSeconds)} spent</span>}
-              {resource.isCompleted && <span className="inline-flex items-center gap-1 text-emerald-700"><CheckCircle2 size={12} /> Done</span>}
-            </div>
-          )}
-        </div>
-        {!locked && <label className="flex min-h-11 w-full items-center gap-3 rounded-xl bg-slate-50 px-3 text-xs font-semibold text-slate-600 sm:w-52" aria-label="Video volume">
-          <span>Volume</span><input type="range" min="0" max="1" step="0.05" value={volume} onChange={(event) => { const nextVolume = Number(event.currentTarget.value); setVolume(nextVolume); playerRef.current?.setVolume?.(nextVolume); }} className="h-6 min-w-0 flex-1 accent-blue-700" />
-        </label>}
-      </div>
-      {error && <p className="px-4 pb-4 text-sm text-amber-700" role="status">{error}</p>}
+      {required > 0 && <div className="mt-3 h-2 rounded-full bg-slate-100 dark:bg-slate-700" role="progressbar" aria-label={resource.title + " watched progress"} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.floor(recorded / required * 100))}><div className="h-full rounded-full bg-blue-700 dark:bg-blue-400" style={{ width: Math.min(100, recorded / required * 100) + "%" }} /></div>}
     </article>
-  );
+    {open && !locked && <dialog ref={dialog} data-video-reader-id={resource.id} onCancel={(event) => { event.preventDefault(); close(); }} className="zd-reader-dialog fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-y-auto overscroll-contain bg-slate-950/90 p-2 sm:p-5" aria-label={"Watching " + resource.title}>
+      <div className="mx-auto max-w-5xl overflow-hidden rounded-2xl bg-white dark:bg-slate-900">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 p-4 dark:border-slate-700"><h2 className="min-w-0 break-words font-bold text-slate-900 dark:text-white">{resource.title}</h2><button autoFocus type="button" onClick={close} aria-label="Close video reader" className="min-h-11 shrink-0 rounded-xl border border-slate-200 px-4 text-sm font-bold dark:border-slate-700">Close</button></div>
+        {loading && <p role="status" className="p-5 text-sm">Opening video…</p>}
+        {error && <p role="alert" className="p-5 text-sm text-rose-700 dark:text-rose-300">{error} Close and reopen to retry.</p>}
+        {src && <video key={src} ref={video} data-playback-epoch="0" src={src} controls playsInline preload="metadata" className="aspect-video w-full bg-black" onLoadedMetadata={resume} onPlay={(event) => pauseOthers(event.currentTarget)} onPlaying={(event) => { pauseOthers(event.currentTarget); setBuffering(false); breakPlayback(event.currentTarget); }} onWaiting={(event) => { setBuffering(true); breakPlayback(event.currentTarget); }} onSeeking={(event) => breakPlayback(event.currentTarget)} onRateChange={(event) => breakPlayback(event.currentTarget)} onPause={(event) => { breakPlayback(event.currentTarget); persist(event.currentTarget); }} onEnded={(event) => { breakPlayback(event.currentTarget); persist(event.currentTarget); }} onError={() => setError("The video cannot be played. Check the source, connection or supported format.")} />}
+        {buffering && !error && <p className="p-3 text-xs" role="status">Buffering…</p>}
+        <p className="p-4 text-sm text-slate-600 dark:text-slate-300">Continuous normal-speed playback earns learning time. Paused, buffering, seeking and hidden-tab time do not qualify. Previously credited intervals are not counted again.</p>
+      </div>
+    </dialog>}
+  </>;
 }
 
 function PdfResource(props) { return <DocumentReaderCard {...props} />; }
