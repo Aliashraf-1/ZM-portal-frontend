@@ -106,6 +106,7 @@ function VideoResource({ resource, isAdmin = false }) {
   const owner = useRef(null);
   const epoch = useRef(0);
   const lastPosition = useRef(null);
+  const resumePosition = useRef(null);
   const locked = !isAdmin && resource.isUnlocked === false;
   const required = Math.max(0, Number(resource.requiredMinutes || 0) * 60);
   const recorded = Math.max(0, Number(resource.progressSeconds || 0));
@@ -117,6 +118,7 @@ function VideoResource({ resource, isAdmin = false }) {
     const position = Math.round(element.currentTime * 1000);
     if (lastPosition.current === position) return;
     lastPosition.current = position;
+    resumePosition.current = position;
     saveVideoPosition(resource.id, position).catch(() => { lastPosition.current = null; });
   }, [isAdmin, resource.id]);
 
@@ -157,7 +159,7 @@ function VideoResource({ resource, isAdmin = false }) {
       alive = false;
       document.removeEventListener("visibilitychange", pauseHidden);
       window.removeEventListener("pagehide", pageHide);
-      if (video.current) { persist(video.current); video.current.pause(); video.current.removeAttribute("src"); video.current.load(); }
+      if (video.current) { persist(video.current); video.current.pause(); video.current.removeAttribute("src"); video.current.load(); video.current = null; }
       if (modal?.open) modal.close();
       document.body.style.overflow = overflow;
     };
@@ -167,7 +169,7 @@ function VideoResource({ resource, isAdmin = false }) {
 
   const resume = (event) => {
     const element = event.currentTarget;
-    const position = Number(resource.videoPositionMs || 0) / 1000;
+    const position = Number(resumePosition.current ?? resource.videoPositionMs ?? 0) / 1000;
     if (Number.isFinite(element.duration) && position > 0 && position < element.duration - 0.5) element.currentTime = position;
     breakPlayback(element);
   };
@@ -186,7 +188,7 @@ function VideoResource({ resource, isAdmin = false }) {
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 p-4 dark:border-slate-700"><h2 className="min-w-0 break-words font-bold text-slate-900 dark:text-white">{resource.title}</h2><button autoFocus type="button" onClick={close} aria-label="Close video reader" className="min-h-11 shrink-0 rounded-xl border border-slate-200 px-4 text-sm font-bold dark:border-slate-700">Close</button></div>
         {loading && <p role="status" className="p-5 text-sm">Opening video…</p>}
         {error && <p role="alert" className="p-5 text-sm text-rose-700 dark:text-rose-300">{error} Close and reopen to retry.</p>}
-        {src && <video key={src} ref={video} data-playback-epoch="0" src={src} controls playsInline preload="metadata" className="aspect-video w-full bg-black" onLoadedMetadata={resume} onPlay={(event) => pauseOthers(event.currentTarget)} onPlaying={(event) => { pauseOthers(event.currentTarget); setBuffering(false); breakPlayback(event.currentTarget); }} onWaiting={(event) => { setBuffering(true); breakPlayback(event.currentTarget); }} onSeeking={(event) => breakPlayback(event.currentTarget)} onRateChange={(event) => breakPlayback(event.currentTarget)} onPause={(event) => { breakPlayback(event.currentTarget); persist(event.currentTarget); }} onEnded={(event) => { breakPlayback(event.currentTarget); persist(event.currentTarget); }} onError={() => setError("The video cannot be played. Check the source, connection or supported format.")} />}
+        {src && <video key={src} ref={(element) => { if (element) video.current = element; }} data-playback-epoch="0" src={src} controls playsInline preload="metadata" className="aspect-video w-full bg-black" onLoadedMetadata={resume} onPlay={(event) => pauseOthers(event.currentTarget)} onPlaying={(event) => { pauseOthers(event.currentTarget); setBuffering(false); breakPlayback(event.currentTarget); }} onWaiting={(event) => { setBuffering(true); breakPlayback(event.currentTarget); }} onSeeking={(event) => breakPlayback(event.currentTarget)} onRateChange={(event) => breakPlayback(event.currentTarget)} onPause={(event) => { breakPlayback(event.currentTarget); persist(event.currentTarget); }} onEnded={(event) => { breakPlayback(event.currentTarget); persist(event.currentTarget); }} onError={() => setError("The video cannot be played. Check the source, connection or supported format.")} />}
         {buffering && !error && <p className="p-3 text-xs" role="status">Buffering…</p>}
         <p className="p-4 text-sm text-slate-600 dark:text-slate-300">Continuous normal-speed playback earns learning time. Paused, buffering, seeking and hidden-tab time do not qualify. Previously credited intervals are not counted again.</p>
       </div>
@@ -268,13 +270,15 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
   const ownerKey = () => { const user = getCurrentUser(); return JSON.stringify([user?.id, user?.role, user?.selectedRoleId]); };
   const owner = ownerKey();
   const storageKey = "zd-assessment:" + encodeURIComponent(owner) + ":" + courseSlug + ":" + (test?.id || "module");
-  const signature = (value) => JSON.stringify((value?.questions || []).map((question) => [question.id, question.question, question.questionType, question.options]));
+  const signature = (value) => JSON.stringify([value?.passPercentage, value?.answerLockMode, (value?.questions || []).map((question) => [question.id, question.question, question.questionType, question.options, question.points])]);
   const readDraft = () => { try { return JSON.parse(window.sessionStorage.getItem(storageKey) || "null"); } catch { return null; } };
   const writeDraft = (value) => { try { if (value) window.sessionStorage.setItem(storageKey, JSON.stringify(value)); else window.sessionStorage.removeItem(storageKey); } catch {} };
 
   useEffect(() => {
     let active = true;
     attemptEpoch.current += 1;
+    submitting.current = false;
+    setBusy(false);
     setPending(null);
     const initial = normalizeTest(test);
     setCurrentTest(initial);
@@ -360,7 +364,7 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
       else setError("No saved result is visible yet. Check again or deliberately resend the same submission reference and answers.");
     } catch (cause) {
       if (ownerKey() === owner && attemptEpoch.current === epoch) setError(cause.message || "The saved result could not be checked.");
-    } finally { submitting.current = false; if (attemptEpoch.current === epoch) setBusy(false); }
+    } finally { if (attemptEpoch.current === epoch && ownerKey() === owner) { submitting.current = false; setBusy(false); } }
   }
 
   async function submit(event) {
@@ -406,8 +410,7 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
       }
       setError(cause.message || "Could not confirm the test submission. Your selected answers are still here.");
     } finally {
-      submitting.current = false;
-      if (current()) setBusy(false);
+      if (current()) { submitting.current = false; setBusy(false); }
     }
   }
 
@@ -504,7 +507,6 @@ function CourseView({ slug, sectionSlug = null }) {
   const refreshEpoch = useRef(0);
   const visibleResources = useRef(new Map());
   const readyResources = useRef(new Map());
-  const playingVideos = useRef(new Set());
   courseRef.current = course;
   const isAdmin = Boolean(getCurrentUser()?.role === "admin");
 
@@ -512,32 +514,16 @@ function CourseView({ slug, sectionSlug = null }) {
     readyResources.current.set(String(resourceId), Boolean(ready));
   }, []);
 
-  // Only one video plays at a time. A visible video earns resource time while playing.
+  // Native video play events are captured before another player can continue.
   useEffect(() => {
-    const resourceKey = (target) => target?.closest?.("[data-resource-id]")?.getAttribute("data-resource-id");
     const onPlay = (event) => {
       const target = event.target;
-      if (target?.tagName !== "VIDEO") return;
-      document.querySelectorAll("video").forEach((other) => {
-        if (other !== target) other.pause();
-      });
-      const key = resourceKey(target);
-      if (key) playingVideos.current.add(key);
+      if (target?.tagName === "VIDEO") document.querySelectorAll("video").forEach((other) => { if (other !== target && !other.paused) other.pause(); });
     };
-    const onPause = (event) => {
-      const key = resourceKey(event.target);
-      if (key) playingVideos.current.delete(key);
-    };
-    document.addEventListener("playing", onPlay, true);
-    document.addEventListener("pause", onPause, true);
-    document.addEventListener("ended", onPause, true);
-    document.addEventListener("waiting", onPause, true);
+    document.addEventListener("play", onPlay, true);
     return () => {
-      document.removeEventListener("playing", onPlay, true);
-      document.removeEventListener("pause", onPause, true);
-      document.removeEventListener("ended", onPause, true);
-      document.removeEventListener("waiting", onPause, true);
-      playingVideos.current.clear();
+      document.removeEventListener("play", onPlay, true);
+      document.querySelectorAll("video").forEach((element) => { if (!element.paused) element.pause(); });
     };
   }, []);
 
