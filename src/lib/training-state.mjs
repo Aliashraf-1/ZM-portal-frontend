@@ -29,7 +29,7 @@ export function normalizeTest(value) {
     questions,
     passPercentage: number(value.passPercentage),
     answerLockMode: value.answerLockMode === "lock" ? "lock" : "changeable",
-    configurationError: text(value.configurationError) || (value.isAvailable === false ? "" : malformed
+    configurationError: text(value.configurationError) || (value.isAvailable === false || value.requiresStart === true ? "" : malformed
       ? "The question data is incomplete. Please reload this test or contact an administrator."
       : questions.length === 0 ? "This test has no questions yet. Please contact an administrator." : ""),
     lockedAnswers: answerMap(value.lockedAnswers),
