@@ -45,11 +45,21 @@ async function upload(input, file) {
   await settle();
 }
 
-async function editor({ tests = [original], failGeneration = false } = {}) {
-  const state = { tests: structuredClone(tests), requests: [] };
+async function editor({ tests = [original], failGeneration = false, initialTab = 'Test Section', uploadMode = null } = {}) {
+  const state = { tests: structuredClone(tests), requests: [], uploadCalls: 0, receiptCalls: 0 };
+  let resourceReads = 0;
+  const savedResource = { id: 99, module_id: 42, type: 'pdf', source: 'upload', title: 'Confirmed lesson', required_minutes: 9, section_id: null };
   const content = {
     getAdminModule: async () => structuredClone(moduleData),
-    getTrainingResources: async () => structuredClone(resources),
+    getTrainingResources: async () => { if (++resourceReads > 1 && uploadMode) throw new Error('List refresh failed'); return structuredClone(resources); },
+    uploadTrainingResource: async (options) => {
+      state.uploadCalls += 1;
+      options.onReference('e74fb3d5-9965-41ab-b05c-885a442f6832');
+      assert.equal(options.requiredMinutes, 9);
+      if (uploadMode === 'uncertain') throw Object.assign(new Error('Response lost'), { uploadOutcome: 'uncertain', requestId: 'e74fb3d5-9965-41ab-b05c-885a442f6832' });
+      return { ...savedResource };
+    },
+    getUploadReceipt: async () => { state.receiptCalls += 1; return { ...savedResource }; },
     getAdminTrainingTest: async () => ({ tests: structuredClone(state.tests), test: null }),
     generateAdminTrainingTest: async (id, data) => {
       state.requests.push({ action: 'generate', id, data: structuredClone(data) });
@@ -90,7 +100,7 @@ async function editor({ tests = [original], failGeneration = false } = {}) {
     '@/lib/icons': { courseIconOptions: ['book-open-check'], CourseIcon: () => React.createElement('span') },
   });
   view = await mount(Component, { identifier: '42' });
-  await click(button(view.container, 'Test Section'));
+  await click(button(view.container, initialTab));
   return state;
 }
 
@@ -162,4 +172,33 @@ test('manual PDF imports require an explicit answer and create a persisted quest
   assert.equal(state.requests[0].data.correct_answer, 'Verify ownership');
   assert.equal(state.tests[0].questions.length, 2);
   assert.deepEqual(state.tests[0].questions[0], original.questions[0]);
+});
+
+async function selectPdfUpload(container) {
+  await selectValue(control(container, 'Resource type'), 'pdf');
+  await selectValue(control(container, 'Source'), 'upload');
+  await setInputValue(control(container, 'Required learning time'), '9');
+  await upload(control(container, 'Choose PDF document'), { name: 'lesson.pdf', size: 120 });
+}
+
+test('a confirmed upload stays successful and visible when the resource-list refresh fails', async () => {
+  const state = await editor({ initialTab: 'Resources', uploadMode: 'confirmed' });
+  await selectPdfUpload(view.container);
+  await click(button(view.container, 'Add resource'));
+  assert.equal(state.uploadCalls, 1);
+  assert.match(view.container.textContent, /Upload complete.*resource list could not be refreshed/i);
+  assert.ok([...view.container.querySelectorAll('input')].some((input) => input.value === 'Confirmed lesson'));
+  assert.equal(view.container.querySelector('[role="alert"]'), null);
+});
+
+test('the editor checks the pending upload reference without issuing a second mutation', async () => {
+  const state = await editor({ initialTab: 'Resources', uploadMode: 'uncertain' });
+  await selectPdfUpload(view.container);
+  await click(button(view.container, 'Add resource'));
+  assert.match(view.container.textContent, /Pending upload reference/);
+  await click(button(view.container, 'Check saved upload'));
+  assert.equal(state.uploadCalls, 1);
+  assert.equal(state.receiptCalls, 1);
+  assert.match(view.container.textContent, /Upload recovered/);
+  assert.doesNotMatch(view.container.textContent, /Pending upload reference/);
 });
