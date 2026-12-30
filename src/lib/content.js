@@ -180,12 +180,13 @@ function uploadedResource(response) {
   if (!resource || typeof resource !== "object" || Array.isArray(resource) || resource.id == null) {
     const error = new Error("The server did not confirm the uploaded file. Check the module resources before trying again.");
     error.status = 502;
+    error.uploadOutcome = "uncertain";
     throw error;
   }
   return resource;
 }
 
-function xhrRequest(path, body, onProgress, token) {
+function xhrRequest(path, body, onProgress, token, requestId) {
   return new Promise((resolve, reject) => {
     assertUploadSession(token);
     const xhr = new XMLHttpRequest();
@@ -194,13 +195,21 @@ function xhrRequest(path, body, onProgress, token) {
     // must release the editor's pending state; uploads are never auto-replayed.
     xhr.timeout = 120000;
     xhr.setRequestHeader("Accept", "application/json");
+    xhr.setRequestHeader("X-Request-ID", requestId);
     xhr.setRequestHeader("Authorization", `Bearer ${token}`);
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && typeof onProgress === "function") onProgress(event.loaded, event.total);
     };
-    xhr.onerror = () => reject(new Error("The upload connection was interrupted. Check your network and try again."));
-    xhr.ontimeout = () => reject(new Error("The upload took too long. Check your connection and the module resources before trying again."));
-    xhr.onabort = () => reject(new Error("The upload was cancelled. Check the module resources before trying again."));
+    const uncertain = (message) => {
+      const error = new Error(message);
+      error.status = 0;
+      error.uploadOutcome = "uncertain";
+      error.requestId = requestId;
+      reject(error);
+    };
+    xhr.onerror = () => uncertain("The upload connection was interrupted. Check the module resources before trying again.");
+    xhr.ontimeout = () => uncertain("The upload took too long. Check your connection and the module resources before trying again.");
+    xhr.onabort = () => uncertain("The upload was cancelled. Check the module resources before trying again.");
     xhr.onload = () => {
       try { assertUploadSession(token); } catch (error) { reject(error); return; }
       let payload = null;
@@ -216,12 +225,18 @@ function xhrRequest(path, body, onProgress, token) {
         const error = new Error(validation || message || fallback);
         error.status = xhr.status;
         error.payload = payload;
+        error.requestId = requestId;
+        error.uploadOutcome = xhr.status >= 500 || xhr.status === 408 ? "uncertain" : "rejected";
         reject(error);
         return;
       }
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
         const error = new Error("The service returned an unexpected upload response. Check the module resources before trying again.");
         error.status = 502;
+        error.requestId = requestId;
+        error.uploadOutcome = "uncertain";
+        // Never expose raw HTML, response bodies, or URLs that might contain credentials.
+        error.responseKind = !xhr.responseText ? "empty" : /^\s*</.test(xhr.responseText) ? "html" : "invalid-json";
         reject(error);
         return;
       }
@@ -239,24 +254,26 @@ function makeUploadId() {
   });
 }
 
-export async function uploadTrainingResource({ moduleId, file, type, title, sectionId = null, durationMinutes = null, onProgress = () => {} }) {
+export async function uploadTrainingResource({ moduleId, file, type, title, sectionId = null, durationMinutes = null, requiredMinutes = null, onProgress = () => {} }) {
   if (!file) throw new Error("Choose a file before uploading.");
+  if (!Number.isFinite(file.size) || file.size < 1 || file.size > 2147483648) throw new Error("Choose a non-empty file no larger than 2048 MB.");
+  const requestId = makeUploadId();
   const token = getApiToken();
   assertUploadSession(token);
-  const details = { type, title: title || file.name.replace(/\.[^.]+$/, ""), section_id: sectionId || "", duration_minutes: durationMinutes || "" };
+  const details = { type, title: title || file.name.replace(/\.[^.]+$/, ""), section_id: sectionId || "", duration_minutes: durationMinutes || "", required_minutes: requiredMinutes ?? "" };
 
   if (file.size <= 8 * 1024 * 1024) {
     const form = new FormData();
     Object.entries(details).forEach(([key, value]) => { if (value !== "") form.append(key, String(value)); });
     form.append("file", file, file.name);
-    const response = await xhrRequest(`admin/training-modules/${moduleId}/resources/upload`, form, (loaded, total) => onProgress(Math.min(99, Math.round((loaded / total) * 100))), token);
+    const response = await xhrRequest(`admin/training-modules/${moduleId}/resources/upload`, form, (loaded, total) => onProgress(Math.min(99, Math.round((loaded / total) * 100))), token, requestId);
     assertUploadSession(token);
     const resource = uploadedResource(response);
     onProgress(100);
     return resource;
   }
 
-  const uploadId = makeUploadId();
+  const uploadId = requestId;
   const chunkSize = 5 * 1024 * 1024;
   const totalChunks = Math.ceil(file.size / chunkSize);
   for (let index = 0; index < totalChunks; index += 1) {
@@ -267,7 +284,7 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
     form.append("chunk_index", String(index));
     form.append("total_chunks", String(totalChunks));
     form.append("file", chunk, `${file.name}.part`);
-    const response = await xhrRequest("admin/uploads/chunk", form, (loaded) => onProgress(Math.min(99, Math.round(((start + loaded) / file.size) * 100))), token);
+    const response = await xhrRequest("admin/uploads/chunk", form, (loaded) => onProgress(Math.min(99, Math.round(((start + loaded) / file.size) * 100))), token, requestId);
     if (response.stored !== true || response.upload_id !== uploadId || response.chunk_index !== index) {
       throw new Error("The server did not confirm an upload chunk. Check the module resources before trying again.");
     }
@@ -278,6 +295,7 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
     method: "POST",
     auth: token,
     timeoutMs: 120000,
+    headers: { "X-Request-ID": requestId },
     body: {
       upload_id: uploadId,
       total_chunks: totalChunks,
@@ -287,6 +305,7 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
       title: details.title,
       ...(sectionId ? { section_id: sectionId } : {}),
       ...(durationMinutes ? { duration_minutes: durationMinutes } : {}),
+      ...(requiredMinutes != null ? { required_minutes: requiredMinutes } : {}),
     },
   });
   assertUploadSession(token);
