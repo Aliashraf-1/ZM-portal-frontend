@@ -67,7 +67,8 @@ async function mockPortal(page, { user = admin, resolveApi } = {}) {
 
 async function expectRenderedPage(page, number, colour = 'blue') {
   const openReader = page.getByRole('button', { name: 'Open Reading PDF', exact: true });
-  if (await openReader.isVisible() && !(await page.getByRole('dialog', { name: 'Reading Reading PDF' }).isVisible())) {
+  if (!(await page.getByRole('dialog', { name: 'Reading Reading PDF' }).isVisible())) {
+    await expect(openReader).toBeVisible();
     await openReader.click();
   }
   const canvas = page.getByRole('img', { name: `Reading PDF, page ${number}`, exact: true });
@@ -444,6 +445,6 @@ test('missing or restricted section does not reveal PDFs', async ({ page }) => {
     },
   });
   await page.goto('/training/pdf-check/sections/hidden');
-  await expect(page.getByRole('alert')).toContainText('unavailable');
+  await expect(page.getByText('This section is unavailable for your selected role or has been unpublished.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Open Reading PDF' })).toHaveCount(0);
 });
