@@ -19,6 +19,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export default function AiAssessmentPanel({ module, sections, resources, onDraft, onReview }) {
   const [config,setConfig] = useState(null);
+  const [probing,setProbing] = useState(false);
+  const [connected,setConnected] = useState(false);
   const [jobs,setJobs] = useState([]);
   const [job,setJob] = useState(null);
   const [busy,setBusy] = useState(false);
@@ -56,6 +58,18 @@ export default function AiAssessmentPanel({ module, sections, resources, onDraft
     return ()=>{active.current=false;run.current++;};
   },[module.id]);
 
+  async function probe(){
+    if(probing||busy||pausing)return;
+    const token=getApiToken();setProbing(true);setConnected(false);setError("");
+    try{
+      const response=await apiRequest("admin/ai-assessments/probe",{method:"POST",auth:token,timeoutMs:110000});
+      if(active.current&&getApiToken()===token){
+        if(response.connected!==true)throw new Error("Provider connection was not confirmed.");
+        setConnected(true);
+      }
+    }catch(cause){if(active.current&&getApiToken()===token)setError(cause.message||"Provider check failed.");}
+    finally{if(active.current&&getApiToken()===token)setProbing(false);}
+  }
   function record(next) {
     if (!next?.id) throw new Error("The service did not confirm the generation job.");
     setJob(next);
@@ -187,7 +201,7 @@ export default function AiAssessmentPanel({ module, sections, resources, onDraft
   const choose=(id,checked)=>setSettings((old)=>({...old,source_resource_ids:checked?[...old.source_resource_ids,Number(id)]:old.source_resource_ids.filter((value)=>value!==Number(id))}));
   return <section className="space-y-5">
     <header><p className="text-xs font-bold uppercase tracking-widest text-blue-700 dark:text-blue-300">AI assessment engine</p><h2 className="mt-1 text-2xl font-extrabold text-slate-950 dark:text-white">Generate from learning materials</h2><p className="mt-2 text-sm text-slate-600 dark:text-slate-300">Configure the assessment, generate in saved batches, then review the draft in Test Section. No automatic publishing.</p></header>
-    <div className={card} role="status"><p className="font-semibold">{config?config.configured?"Provider settings present":"AI provider not configured":"Checking provider configuration…"}</p><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{config?.configured?"Model: "+config.model+". Credentials are verified when a provider request is made.":"Set OPENAI_API_KEY, OPENAI_BASE_URL and OPENAI_MODEL in the backend environment. Never enter a key in this page."}</p>{config&&<p className="mt-2 text-xs">Limit: {max} questions · {config.limits.batchSize} per batch · {config.limits.dailyCalls} generation calls per administrator per day</p>}</div>
+    <div className={card} role="status"><p className="font-semibold">{config?config.configured?"Provider settings present":"AI provider not configured":"Checking provider configuration…"}</p><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{config?.configured?"Model: "+config.model+". Credentials are verified when a provider request is made.":"Set OPENAI_API_KEY, OPENAI_BASE_URL and OPENAI_MODEL in the backend environment. Never enter a key in this page."}</p>{config&&<p className="mt-2 text-xs">Limit: {max} questions · {config.limits.batchSize} per batch · {config.limits.dailyCalls} generation calls per administrator per day</p>}{config?.configured&&<div className="mt-3 flex flex-wrap items-center gap-2"><button type="button" className={secondary} disabled={busy||pausing||probing} onClick={probe}>{probing?"Checking…":"Test AI connection"}</button>{connected&&<span className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">Provider returned valid JSON</span>}</div>}</div>
     {error&&<p role="alert" className="break-words rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200">{error}</p>}
     {status&&<p role="status" className="rounded-xl border border-blue-200 p-3 text-sm dark:border-slate-700">{status}</p>}
     <form onSubmit={start} className={card+" space-y-5"}>
@@ -208,7 +222,7 @@ export default function AiAssessmentPanel({ module, sections, resources, onDraft
         {settings.placement_type==="resource"&&<Field label="Target resource"><select className={inputClass} value={settings.resource_id} onChange={(e)=>patch("resource_id",e.target.value)} required><option value="">Choose</option>{resources.filter((item)=>["pdf","video"].includes(item.type)).map((item)=><option key={item.id} value={item.id}>{item.title}</option>)}</select></Field>}
         <Field label="Answer locking"><select className={inputClass} value={settings.answer_lock_mode} onChange={(e)=>patch("answer_lock_mode",e.target.value)}><option value="changeable">Changeable</option><option value="lock">Lock first submitted answers</option></select></Field>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.partial_credit} onChange={(e)=>patch("partial_credit",e.target.checked)} className="h-5 w-5 accent-blue-700"/> Partial marks for multiple-correct answers</label>
-        <div className="min-w-0 space-y-3 sm:col-span-2"><h3 className="font-bold">Actual learning sources</h3><p className="text-xs text-slate-500">Select up to ten resources. Uploaded PDFs must contain readable text; scanned PDFs need OCR before use. Video text must be a real transcript.</p>
+        <div className="min-w-0 space-y-3 sm:col-span-2"><h3 className="font-bold">Actual learning sources</h3><p className="text-xs text-slate-500">Select up to ten resources. Scanned PDFs require OCR. Video text must be a real transcript. Selected learning text and instructions are sent to the configured external AI provider; use only materials approved for that processing.</p>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.include_module_text} onChange={(e)=>patch("include_module_text",e.target.checked)}/> Include module descriptions and overview</label>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={!settings.section_id} checked={settings.include_section_text} onChange={(e)=>patch("include_section_text",e.target.checked)}/> Include selected section content</label>
           <div className="max-h-80 space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-3 dark:border-slate-700">{eligible.length?eligible.map((item)=><div key={item.id} className="min-w-0"><label className="flex min-h-10 items-start gap-2 text-sm"><input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-blue-700" checked={settings.source_resource_ids.includes(Number(item.id))} disabled={settings.source_resource_ids.length>=10&&!settings.source_resource_ids.includes(Number(item.id))} onChange={(e)=>choose(item.id,e.target.checked)}/><span className="break-words">{item.title} ({item.type})</span></label>{item.type==="video"&&settings.source_resource_ids.includes(Number(item.id))&&<textarea aria-label={"Transcript for "+item.title} className={inputClass} rows={4} maxLength={60000} placeholder="Paste transcript or captions (or use stored transcript if available)" value={settings.video_transcripts[item.id]||""} onChange={(e)=>{const value=e.target.value;setSettings((old)=>({...old,video_transcripts:{...old.video_transcripts,[item.id]:value}}));}}/>}</div>):<p className="text-sm text-slate-500">No eligible resources in this selection.</p>}</div>
