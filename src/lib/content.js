@@ -533,3 +533,8 @@ export async function generateAdminTrainingTest(moduleId, data) {
   const response = await apiRequest(`admin/training-modules/${moduleId}/test/generate`, { method: "POST", body: data, timeoutMs: 150000 });
   return response.test;
 }
+
+export async function startTrainingAttempt(testId) {
+  const response = await apiRequest("training/tests/" + encodeURIComponent(testId) + "/start", { method: "POST" });
+  return response?.test;
+}
