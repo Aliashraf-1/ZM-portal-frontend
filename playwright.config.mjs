@@ -1,4 +1,4 @@
-import { defineConfig } from '@playwright/test';
+import { defineConfig, devices } from '@playwright/test';
 
 const port = Number(process.env.PLAYWRIGHT_PORT || 3100);
 export default defineConfig({
@@ -16,6 +16,10 @@ export default defineConfig({
       ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
       : {},
   },
+  projects: [
+    { name: 'chromium', use: { browserName: 'chromium' } },
+    ...(process.env.PLAYWRIGHT_MOBILE_WEBKIT === '1' ? [{ name: 'mobile-webkit', testMatch: '**/mobile-safety.spec.mjs', use: { ...devices['iPhone 13'], browserName: 'webkit', launchOptions: {} } }] : []),
+  ],
   webServer: {
     // Exercise the same optimized build that hosting serves. Building inside this
     // isolated environment also prevents stale production API rewrites from leaking

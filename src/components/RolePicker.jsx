@@ -37,10 +37,10 @@ export default function RolePicker({ user = getCurrentUser(), onSelected }) {
     function onKeyDown(event) {
       if (event.key === "Escape") setOpen(false);
     }
-    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
@@ -195,7 +195,7 @@ export default function RolePicker({ user = getCurrentUser(), onSelected }) {
           <div
             role="listbox"
             aria-label="Available roles"
-            className="absolute z-30 mt-2 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10"
+            className="relative z-30 mt-2 w-full rounded-xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10 dark:border-slate-700 sm:absolute sm:overflow-hidden"
           >
             <div className="border-b border-slate-100 p-2">
               <div className="relative">
@@ -211,7 +211,7 @@ export default function RolePicker({ user = getCurrentUser(), onSelected }) {
               </div>
             </div>
 
-            <div className="max-h-56 overflow-y-auto py-1">
+            <div className="max-h-[min(14rem,40dvh)] overflow-y-auto overscroll-contain py-1">
               {filtered.length === 0 ? (
                 <p className="px-4 py-6 text-center text-sm text-slate-400">No roles match “{query}”.</p>
               ) : (
@@ -225,12 +225,12 @@ export default function RolePicker({ user = getCurrentUser(), onSelected }) {
                       aria-selected={isActive}
                       onClick={() => choose(role)}
                       disabled={busy}
-                      className={`flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm transition ${
+                      className={`flex min-h-11 w-full items-center gap-3 px-4 py-2.5 text-left text-sm transition ${
                         isActive ? "bg-indigo-50 text-indigo-700" : "text-slate-700 hover:bg-slate-50"
                       }`}
                     >
                       {isActive ? <Check size={16} className="shrink-0" /> : <span className="h-4 w-4 shrink-0" />}
-                      <span className="truncate">{role.name}</span>
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{role.name}</span>
                     </button>
                   );
                 })

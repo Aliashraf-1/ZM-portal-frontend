@@ -14,6 +14,7 @@ jobs:
     env:
       LARAVEL_API_ORIGIN: http://127.0.0.1:9
       NEXT_TELEMETRY_DISABLED: '1'
+      PLAYWRIGHT_MOBILE_WEBKIT: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,8 +24,8 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run test:unit
-      - run: npx playwright install --with-deps chromium
-      - name: Build and verify the production app in Chromium
+      - run: npx playwright install --with-deps chromium webkit
+      - name: Build and verify production app in Chromium and mobile WebKit
         run: npm test
       - name: Keep failed browser traces
         if: failure()

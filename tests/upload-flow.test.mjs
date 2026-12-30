@@ -8,10 +8,11 @@ const source = await readFile(new URL('../src/lib/content.js', import.meta.url),
 const { code } = await transform(source, { format: 'cjs', target: 'es2022', sourcefile: 'content-under-test.js' });
 afterEach(() => { globalThis.XMLHttpRequest = originalXHR; });
 
-function setup({ respond, complete } = {}) {
+function setup({ respond, complete, receipt } = {}) {
   let token = 'upload-owner-token';
   const requests = [];
   const completions = [];
+  const receipts = [];
   class FakeXHR {
     upload = {};
     headers = {};
@@ -33,6 +34,11 @@ function setup({ respond, complete } = {}) {
   const api = {
     getApiToken: () => token,
     apiRequest: async (path, options) => {
+      if (/\/uploads\/[0-9a-f-]{36}$/i.test(path)) {
+        receipts.push({ path, options });
+        if (receipt) return receipt(path, options);
+        throw Object.assign(new Error('Receipt missing'), { status: 404 });
+      }
       completions.push({ path, options });
       return complete ? complete(path, options) : { resource: { id: 91, title: 'Uploaded document' } };
     },
@@ -41,7 +47,7 @@ function setup({ respond, complete } = {}) {
   new Function('require', 'module', 'exports', code + '\n//# sourceURL=content-under-test.js')(
     (name) => { assert.equal(name, '@/lib/api'); return api; }, compiledModule, compiledModule.exports,
   );
-  return { ...compiledModule.exports, requests, completions, changeSession: () => { token = 'different-user-token'; } };
+  return { ...compiledModule.exports, requests, completions, receipts, changeSession: () => { token = 'different-user-token'; } };
 }
 
 function file(size = 200) {
@@ -116,4 +122,48 @@ test('a missing resource in the final response is not presented as a completed u
   const client = setup({ respond: (xhr) => xhr.finish(201, { message: 'Created' }) });
   await assert.rejects(client.uploadTrainingResource({ moduleId: 1, file: file(), type: 'pdf', onProgress: (value) => progress.push(value) }), /confirm.*uploaded file/i);
   assert.equal(progress.includes(100), false);
+});
+
+test('a lost successful response recovers the exact persisted resource without another POST', async () => {
+  const progress = [];
+  const client = setup({
+    respond: (xhr) => xhr.finish(200, '<html>Proxy response</html>'),
+    receipt: () => ({ resource: { id: 91, module_id: 7, title: 'Uploaded document' } }),
+  });
+  const result = await client.uploadTrainingResource({ moduleId: 7, file: file(), type: 'pdf', requiredMinutes: 9, onProgress: (value) => progress.push(value) });
+  assert.equal(result.id, 91);
+  assert.equal(client.requests.length, 1);
+  assert.equal(client.receipts.length, 1);
+  assert.equal(client.requests[0].body.get('required_minutes'), '9');
+  const ref = client.requests[0].body.get('upload_id');
+  assert.match(ref, /^[0-9a-f-]{36}$/i);
+  assert.ok(client.receipts[0].path.endsWith('/' + ref));
+  assert.equal(client.receipts[0].options.auth, 'upload-owner-token');
+  assert.deepEqual(progress, [100]);
+});
+
+test('an unconfirmed receipt preserves its reference and explicit resume reuses it', async () => {
+  const client = setup({ respond: (xhr, count) => count === 1 ? xhr.ontimeout() : xhr.finish(200, { resource: { id: 91, module_id: 1 } }) });
+  let reference;
+  await assert.rejects(client.uploadTrainingResource({ moduleId: 1, file: file(), type: 'pdf', onReference: (id) => { reference = id; } }),
+    (error) => error.uploadOutcome === 'uncertain' && error.requestId === reference);
+  assert.equal(client.requests.length, 1);
+  assert.equal(client.receipts.length, 1);
+  const result = await client.uploadTrainingResource({ moduleId: 1, file: file(), type: 'pdf', uploadId: reference });
+  assert.equal(result.id, 91);
+  assert.equal(client.requests[1].body.get('upload_id'), reference);
+});
+
+test('a timed-out chunk completion is reconciled without retransmitting chunks', async () => {
+  const client = setup({
+    respond: (xhr) => xhr.finish(200, { stored: true, upload_id: xhr.body.get('upload_id'), chunk_index: Number(xhr.body.get('chunk_index')) }),
+    complete: () => { throw Object.assign(new Error('Final response lost'), { status: 0 }); },
+    receipt: () => ({ resource: { id: 92, module_id: 7 } }),
+  });
+  const result = await client.uploadTrainingResource({ moduleId: 7, sectionId: 8, file: file(9 * 1024 * 1024), type: 'pdf', requiredMinutes: 0 });
+  assert.equal(result.id, 92);
+  assert.equal(client.requests.length, 2);
+  assert.equal(client.completions.length, 1);
+  assert.equal(client.receipts.length, 1);
+  assert.equal(client.completions[0].options.body.required_minutes, 0);
 });

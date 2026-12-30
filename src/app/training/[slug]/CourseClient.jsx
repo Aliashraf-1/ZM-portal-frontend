@@ -503,11 +503,24 @@ function CourseView({ slug }) {
   }, [slug]);
 
   useEffect(() => {
+    const identity = () => { const user = getCurrentUser(); return JSON.stringify([user?.id, user?.role, user?.selectedRoleId]); };
+    let scope = identity();
     loadCourse();
+    const authChanged = () => {
+      if (scope === identity()) return;
+      scope = identity();
+      readyResources.current.clear();
+      setCourse(null);
+      loadCourse();
+    };
     window.addEventListener("zd:content-change", loadCourse);
+    window.addEventListener("zd:auth-change", authChanged);
+    window.addEventListener("storage", authChanged);
     return () => {
       pageEpoch.current += 1;
       window.removeEventListener("zd:content-change", loadCourse);
+      window.removeEventListener("zd:auth-change", authChanged);
+      window.removeEventListener("storage", authChanged);
     };
   }, [loadCourse]);
 
@@ -547,7 +560,8 @@ function CourseView({ slug }) {
   useEffect(() => {
     if (loading || !course?.slug || isAdmin) return undefined;
     const courseSlug = course.slug;
-    const userId = getCurrentUser()?.id;
+    const userScope = () => { const user = getCurrentUser(); return JSON.stringify([user?.id, user?.role, user?.selectedRoleId]); };
+    const initialScope = userScope();
     let mounted = true;
     let lastTick = performance.now();
     let segment = null;
@@ -556,11 +570,20 @@ function CourseView({ slug }) {
 
     const scope = () => {
       const current = courseRef.current;
-      if (!current || current.slug !== courseSlug || document.visibilityState !== "visible") return null;
-      const candidates = [
+      if (!current || current.slug !== courseSlug || userScope() !== initialScope || document.visibilityState !== "visible") return null;
+      const allResources = [
         ...current.resources.map((resource) => ({ resource, section: null })),
         ...current.sections.flatMap((section) => section.resources.map((resource) => ({ resource, section }))),
-      ].filter(({ resource }) => resource.isUnlocked !== false && visibleResources.current.has(String(resource.id)));
+      ];
+      // A focused native dialog makes the underlying cards inert; choose the
+      // actual open PDF rather than whichever underlying card intersects most.
+      const readerId = document.querySelector("dialog[data-pdf-reader-id][open]")?.getAttribute("data-pdf-reader-id");
+      if (readerId != null) {
+        const item = allResources.find(({ resource }) => String(resource.id) === readerId && resource.type === "pdf" && resource.isUnlocked !== false);
+        if (!item || !readyResources.current.get(readerId)) return null;
+        return { key: "resource:" + readerId, resourceId: item.resource.id, sectionSlug: item.section?.slug || null };
+      }
+      const candidates = allResources.filter(({ resource }) => resource.isUnlocked !== false && visibleResources.current.has(String(resource.id)));
       candidates.sort((left, right) => (visibleResources.current.get(String(right.resource.id)) || 0) - (visibleResources.current.get(String(left.resource.id)) || 0));
       const selected = candidates[0];
       if (!selected) return { key: "course", resourceId: null, sectionSlug: null };
@@ -577,12 +600,12 @@ function CourseView({ slug }) {
       try {
         while (queue.length) {
           const pending = queue.shift();
-          if (getCurrentUser()?.id !== userId) continue;
+          if (userScope() !== initialScope) continue;
           const controller = new AbortController();
           const timeout = window.setTimeout(() => controller.abort(), 20000);
           try {
             const saved = await recordTime(courseSlug, pending.seconds, pending.sectionSlug, pending.resourceId, { keepalive: true, signal: controller.signal });
-            if (mounted) {
+            if (mounted && userScope() === initialScope) {
               const shouldRefresh = needsTrainingRefresh(courseRef.current, saved);
               setCourse((current) => applyTrainingHeartbeat(current, saved));
               setProgressError("");
