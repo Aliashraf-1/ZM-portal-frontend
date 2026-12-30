@@ -10,7 +10,7 @@ export default function DocumentReaderCard({ resource, isAdmin = false, onReadyC
   const dialogRef = useRef(null);
   const required = Math.max(0, Number(resource.requiredMinutes || 0) * 60);
   const recorded = Math.max(0, Number(resource.progressSeconds || 0));
-  const percent = required > 0 ? Math.min(100, Math.round(recorded / required * 100)) : null;
+  const percent = required > 0 ? Math.min(100, Math.floor(recorded / required * 100)) : null;
 
   const close = useCallback(() => {
     setOpen(false);
@@ -49,7 +49,7 @@ export default function DocumentReaderCard({ resource, isAdmin = false, onReadyC
         </div>
         {percent !== null && (
           <div className="mt-4">
-            <div className="mb-1 flex justify-between text-xs font-medium text-slate-500 dark:text-slate-400"><span>Reading progress</span><span>{percent}%</span></div>
+            <div className="mb-1 flex justify-between text-xs font-medium text-slate-500 dark:text-slate-400"><span>Reading progress</span><span>{percent}% · {Math.floor(Math.max(0, required - recorded) / 60)}m {Math.floor(Math.max(0, required - recorded) % 60)}s left</span></div>
             <div className="h-1.5 overflow-hidden rounded-full bg-blue-100 dark:bg-slate-700"><div className="h-full rounded-full bg-blue-700 dark:bg-blue-400" style={{ width: `${percent}%` }} /></div>
           </div>
         )}

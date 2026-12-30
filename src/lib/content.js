@@ -20,18 +20,32 @@ export async function getTrainingTestById(testId) {
   return response.test;
 }
 
-export async function submitTrainingTest(slug, answers) {
+export async function submitTrainingTest(slug, answers, submissionId = null) {
   return apiRequest(`training/courses/${encodeURIComponent(slug)}/test/submit`, {
     method: "POST",
-    body: { answers },
+    body: { answers, ...(submissionId ? { submission_id: submissionId } : {}) },
   });
 }
 
-export async function submitTrainingTestById(testId, answers) {
+export async function submitTrainingTestById(testId, answers, submissionId = null) {
   return apiRequest(`training/tests/${encodeURIComponent(testId)}/submit`, {
     method: "POST",
-    body: { answers },
+    body: { answers, ...(submissionId ? { submission_id: submissionId } : {}) },
   });
+}
+
+export function createSubmissionReference() {
+  return makeUploadId();
+}
+
+export async function getTrainingSubmission(testId, submissionId) {
+  try {
+    const response = await apiRequest('training/tests/' + encodeURIComponent(testId) + '/submissions/' + encodeURIComponent(submissionId), { timeoutMs: 15000 });
+    return response?.result || null;
+  } catch (error) {
+    if (error.status === 404) return null;
+    throw error;
+  }
 }
 
 /**

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, afterEach, test } from 'node:test';
 import { React, act, dom, document, loadComponent, mount, setInputValue, click, settle } from './helpers/react-dom-harness.mjs';
 import * as trainingState from '../src/lib/training-state.mjs';
+import * as videoPlayback from '../src/lib/video-playback.mjs';
 
 const views = [];
 const restores = [];
@@ -40,14 +41,23 @@ function button(container, name) {
   return [...container.querySelectorAll('button')].find((element) => element.textContent.trim() === name);
 }
 
-async function renderCourse({ course = baseCourse, loadedTest = baseTest, submit, pdf, heartbeat, getCourse } = {}) {
+async function renderCourse({ course = baseCourse, loadedTest = baseTest, submit, receipt, pdf, heartbeat, getCourse } = {}) {
+  window.sessionStorage.clear();
+  const originalConfirm = window.confirm;
+  window.confirm = () => true;
+  restores.push(() => { window.confirm = originalConfirm; });
   const submissions = [];
+  const references = [];
+  const lookups = [];
   const recordedTime = [];
   const content = {
+    createSubmissionReference: () => '4d523a68-8cb3-4787-ae4b-0c3b85e183c2',
+    getTrainingSubmission: async (id, reference) => { lookups.push({ id, reference }); return receipt ? receipt(id, reference) : null; },
     getTrainingCourse: getCourse || (async () => structuredClone(course)),
     getTrainingTest: async () => structuredClone(loadedTest),
     getTrainingTestById: async () => structuredClone(loadedTest),
-    submitTrainingTestById: async (id, answers) => {
+    submitTrainingTestById: async (id, answers, reference) => {
+      references.push(reference);
       submissions.push({ id, answers: { ...answers } });
       return submit ? submit(id, answers) : { result: failedResult };
     },
@@ -69,11 +79,12 @@ async function renderCourse({ course = baseCourse, loadedTest = baseTest, submit
     '@/lib/translator': { translateToUrdu: async () => 'Fixture translation' },
     '@/lib/icons': { CourseIcon: () => React.createElement('svg') },
     '@/lib/training-state.mjs': trainingState,
+    '@/lib/video-playback.mjs': videoPlayback,
   });
   const view = await mount(CourseClient, { slug: course.slug });
   views.push(view);
   await settle();
-  return { ...view, submissions, recordedTime };
+  return { ...view, submissions, recordedTime, references, lookups };
 }
 
 test('a module submission retains question IDs and shows full saved review', async () => {
@@ -258,4 +269,38 @@ test('saved resource time refreshes locked resources and updates nested progress
   assert.ok(reads >= 2);
   assert.ok(view.container.querySelector('img[src="/second.png"]'));
   assert.match(view.container.textContent, /1 of 2 resources completed/);
+});
+
+test('lost assessment acknowledgement is recovered by the same receipt without another POST', async () => {
+  const view = await renderCourse({
+    submit: async () => { throw Object.assign(new Error('Proxy response lost'), { status: 502 }); },
+    receipt: async () => ({ ...failedResult, submissionId: '4d523a68-8cb3-4787-ae4b-0c3b85e183c2' }),
+  });
+  await click(view.container.querySelector('input[name="q-17-5"][value="Alpha"]'));
+  await click(view.container.querySelector('input[name="q-29-5"][value="Delta"]'));
+  await click(button(view.container, 'Submit test'));
+  assert.equal(view.submissions.length, 1);
+  assert.equal(view.lookups.length, 1);
+  assert.equal(view.lookups[0].reference, view.references[0]);
+  assert.match(view.container.textContent, /Score 50%/);
+  assert.doesNotMatch(view.container.textContent, /Submission confirmation pending/);
+});
+
+test('uncertain submissions keep the original reference and freeze edits until reconciled', async () => {
+  let attempts = 0;
+  const view = await renderCourse({ submit: async () => {
+    if (++attempts === 1) throw Object.assign(new Error('Unknown outcome'), { status: 503 });
+    return { result: failedResult };
+  } });
+  await click(view.container.querySelector('input[name="q-17-5"][value="Alpha"]'));
+  await click(view.container.querySelector('input[name="q-29-5"][value="Delta"]'));
+  await click(button(view.container, 'Submit test'));
+  assert.match(view.container.textContent, /Submission confirmation pending/);
+  assert.ok(view.container.querySelector('input[name="q-17-5"][value="Beta"]').closest('fieldset').disabled);
+  await click(button(view.container, 'Check saved attempt'));
+  assert.equal(view.submissions.length, 1);
+  await click(button(view.container, 'Resend same submission'));
+  assert.equal(view.submissions.length, 2);
+  assert.equal(view.references[0], view.references[1]);
+  assert.deepEqual(view.submissions[0], view.submissions[1]);
 });

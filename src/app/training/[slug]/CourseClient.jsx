@@ -3,14 +3,13 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, CheckCircle2, Clock3, FileText, Image as ImageIcon, LockKeyhole, Maximize2, PlayCircle, ShieldCheck, X } from "lucide-react";
-import { VideoPlayer } from "vidflowx";
-import "vidflowx/styles.css";
 import AuthGuard from "@/components/AuthGuard";
 import DocumentReaderCard from "@/components/DocumentReaderCard";
 import { getCurrentUser } from "@/lib/auth";
-import { getTrainingCourse, getTrainingTest, getTrainingTestById, submitTrainingTest, submitTrainingTestById } from "@/lib/content";
+import { getTrainingCourse, getTrainingTest, getTrainingTestById, submitTrainingTest, submitTrainingTestById, createSubmissionReference, getTrainingSubmission } from "@/lib/content";
 import { answerMap, applyTrainingHeartbeat, needsTrainingRefresh, normalizeCourse, normalizeTest } from "@/lib/training-state.mjs";
-import { recordTime } from "@/lib/progress";
+import { recordTime, getVideoPlayback, saveVideoPosition } from "@/lib/progress";
+import { samplePlayback, mergePlaybackIntervals } from "@/lib/video-playback.mjs";
 import { translateToUrdu } from "@/lib/translator";
 import { CourseIcon } from "@/lib/icons";
 
@@ -93,122 +92,108 @@ function TranslatableText({ text, className = "", children, bilingual = true }) 
   );
 }
 
-// ---- Single-video-at-a-time controller (#3) ----
-// A module-level registry shared by every <VideoResource> on the page. When one video starts
-// playing, every other registered video on the page is paused. This fixes the bug where
-// multiple videos could play simultaneously.
-const videoRegistry = new Map();
-let activeVideoKey = null;
+// Native, lazily mounted media. One top-layer reader prevents competing
+// playback; capture-phase events also pause any other mounted native player.
+function VideoResource({ resource, isAdmin = false }) {
+  const [open, setOpen] = useState(false);
+  const [src, setSrc] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [buffering, setBuffering] = useState(false);
+  const dialog = useRef(null);
+  const video = useRef(null);
+  const opener = useRef(null);
+  const owner = useRef(null);
+  const epoch = useRef(0);
+  const lastPosition = useRef(null);
+  const resumePosition = useRef(null);
+  const locked = !isAdmin && resource.isUnlocked === false;
+  const required = Math.max(0, Number(resource.requiredMinutes || 0) * 60);
+  const recorded = Math.max(0, Number(resource.progressSeconds || 0));
+  const pauseOthers = (current) => document.querySelectorAll("video").forEach((element) => { if (element !== current && !element.paused) element.pause(); });
+  const breakPlayback = (element) => { if (element) element.dataset.playbackEpoch = String(++epoch.current); };
 
-function pauseVideo(key) {
-  const entry = videoRegistry.get(key);
-  if (!entry) return;
-  try {
-    const el = entry.api?.getVideoElement?.();
-    if (el && typeof el.pause === "function") el.pause();
-  } catch {
-    // ignore
-  }
-}
+  const persist = useCallback((element) => {
+    if (isAdmin || !element || !Number.isFinite(element.currentTime) || element.readyState < 1 || getCurrentUser()?.id !== owner.current) return;
+    const position = Math.round(element.currentTime * 1000);
+    if (lastPosition.current === position) return;
+    lastPosition.current = position;
+    resumePosition.current = position;
+    saveVideoPosition(resource.id, position).catch(() => { lastPosition.current = null; });
+  }, [isAdmin, resource.id]);
 
-function pauseAllExcept(callerKey) {
-  videoRegistry.forEach((entry, key) => {
-    if (key !== callerKey) pauseVideo(key);
-  });
-}
+  const close = useCallback(() => {
+    const element = video.current;
+    if (element) { persist(element); element.pause(); }
+    setOpen(false);
+    window.requestAnimationFrame(() => opener.current?.focus());
+  }, [persist]);
 
-function useVideoController(resourceId) {
-  const playerRef = useRef(null);
-
-  const register = useCallback((api) => {
-    playerRef.current = api;
-    videoRegistry.set(resourceId, { api });
-    return () => {
-      if (videoRegistry.get(resourceId)?.api === api) videoRegistry.delete(resourceId);
-      if (playerRef.current === api) playerRef.current = null;
-      if (activeVideoKey === resourceId) {
-        activeVideoKey = null;
+  useEffect(() => {
+    if (!open || locked) return undefined;
+    let alive = true;
+    owner.current = getCurrentUser()?.id;
+    lastPosition.current = null;
+    setError(""); setLoading(true); setSrc("");
+    const modal = dialog.current;
+    if (modal && !modal.open) modal.showModal();
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    pauseOthers(null);
+    const load = resource.playbackTicketRequired ? getVideoPlayback(resource.id) : Promise.resolve(safeUrl(resource.url));
+    Promise.resolve(load).then((url) => {
+      if (!alive) return;
+      if (!url) throw new Error("This video has no playable source.");
+      setSrc(url);
+    }).catch((cause) => { if (alive) setError(cause.message || "Could not open this video."); })
+      .finally(() => { if (alive) setLoading(false); });
+    const pauseHidden = () => {
+      if (document.visibilityState !== "visible") {
+        if (video.current) { persist(video.current); video.current.pause(); breakPlayback(video.current); }
       }
     };
-  }, [resourceId]);
+    const pageHide = () => { if (video.current) { persist(video.current); video.current.pause(); } };
+    document.addEventListener("visibilitychange", pauseHidden);
+    window.addEventListener("pagehide", pageHide);
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", pauseHidden);
+      window.removeEventListener("pagehide", pageHide);
+      if (video.current) { persist(video.current); video.current.pause(); video.current.removeAttribute("src"); video.current.load(); video.current = null; }
+      if (modal?.open) modal.close();
+      document.body.style.overflow = overflow;
+    };
+  }, [open, locked, resource.id, resource.url, resource.playbackTicketRequired, persist]);
 
-  const requestPlay = useCallback(() => {
-    if (activeVideoKey && activeVideoKey !== resourceId) {
-      pauseAllExcept(resourceId);
-    }
-    activeVideoKey = resourceId;
-  }, [resourceId]);
+  useEffect(() => { if (locked) setOpen(false); }, [locked]);
 
-  return { playerRef, register, requestPlay };
-}
-
-function VideoResource({ resource, isAdmin = false }) {
-  const { playerRef, register, requestPlay } = useVideoController(resource.id);
-  const [volume, setVolume] = useState(1);
-  const [error, setError] = useState("");
-  const url = safeUrl(resource.url);
-  // Admins never see locked logic — every resource is unlocked for them.
-  const locked = !isAdmin && resource.isUnlocked === false;
-  const requiredMinutes = Number(resource.requiredMinutes || 0);
-  const progressSeconds = Number(resource.progressSeconds || 0);
-
-  if (!url) return <div className="rounded-xl bg-rose-50 p-4 text-sm text-rose-700">This video URL is invalid or unavailable.</div>;
-
-  const syncVolume = () => {
-    const video = playerRef.current?.getVideoElement?.();
-    if (video && Number.isFinite(video.volume)) setVolume(video.volume);
+  const resume = (event) => {
+    const element = event.currentTarget;
+    const position = Number(resumePosition.current ?? resource.videoPositionMs ?? 0) / 1000;
+    if (Number.isFinite(element.duration) && position > 0 && position < element.duration - 0.5) element.currentTime = position;
+    breakPlayback(element);
   };
 
-  return (
-    <article className="overflow-hidden rounded-2xl border border-white/80 bg-white/80 shadow-lg shadow-blue-950/5 backdrop-blur">
-      <div className="flex items-center gap-2 px-4 pt-4 text-xs font-bold uppercase tracking-[0.16em] text-blue-700"><PlayCircle size={15} /> Video lesson</div>
-      <div className="mt-3 aspect-video w-full overflow-hidden bg-slate-950">
-        {locked ? (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-slate-900 text-slate-400"><LockKeyhole size={28} /><span className="text-xs font-semibold">Locked — complete the previous resource</span></div>
-        ) : (
-          <VideoPlayer
-            ref={register}
-            src={url}
-            controls
-            keyboardShortcuts
-            seekStep={10}
-            playbackSpeeds={[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]}
-            aspectRatio="16:9"
-            width="100%"
-            height="100%"
-            responsive
-            playsInline
-            preload="metadata"
-            theme={{ mode: "dark", colors: { primary: "#2563eb", progressFilled: "#06b6d4" }, borderRadius: 10 }}
-            onError={() => setError("The video could not be loaded. Check the file or source URL.")}
-            onPlay={requestPlay}
-            onVolumeChange={syncVolume}
-          />
-        )}
+  return <>
+    <article className="zd-document-card rounded-2xl border p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-3 sm:flex-nowrap">
+        <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-300"><PlayCircle size={23} /></span>
+        <div className="min-w-0 flex-1"><p className="text-xs font-bold uppercase tracking-widest text-blue-700 dark:text-blue-300">Video lesson</p><h3 className="mt-1 break-words font-bold text-slate-900 dark:text-white">{resource.title}</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{resource.durationMinutes ? resource.durationMinutes + " min video · " : ""}{required ? formatMinutes(recorded) + " / " + formatMinutes(required) + " min watched" : "Reference material"}{resource.isCompleted && required > 0 ? " · Completed" : ""}</p></div>
+        <button ref={opener} type="button" disabled={locked} onClick={() => setOpen(true)} aria-label={"Open " + resource.title} className="min-h-11 w-full rounded-xl bg-blue-800 px-4 py-2 text-sm font-bold text-white disabled:opacity-50 sm:w-auto">Play video</button>
       </div>
-      {locked && (
-        <div className="mx-4 mb-3 flex items-center gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
-          <LockKeyhole size={14} /> Complete the previous resource to unlock this video.
-        </div>
-      )}
-      <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0"><h3 className="truncate text-sm font-extrabold text-slate-900">{resource.title}</h3>
-          {!isAdmin && (
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              {resource.durationMinutes && <span>{resource.durationMinutes} min</span>}
-              {requiredMinutes > 0 && <span className="inline-flex items-center gap-1"><Clock3 size={12} /> {formatMinutes(requiredMinutes * 60)} required</span>}
-              {progressSeconds > 0 && <span className="text-blue-700">{formatMinutes(progressSeconds)} spent</span>}
-              {resource.isCompleted && <span className="inline-flex items-center gap-1 text-emerald-700"><CheckCircle2 size={12} /> Done</span>}
-            </div>
-          )}
-        </div>
-        {!locked && <label className="flex min-h-11 w-full items-center gap-3 rounded-xl bg-slate-50 px-3 text-xs font-semibold text-slate-600 sm:w-52" aria-label="Video volume">
-          <span>Volume</span><input type="range" min="0" max="1" step="0.05" value={volume} onChange={(event) => { const nextVolume = Number(event.currentTarget.value); setVolume(nextVolume); playerRef.current?.setVolume?.(nextVolume); }} className="h-6 min-w-0 flex-1 accent-blue-700" />
-        </label>}
-      </div>
-      {error && <p className="px-4 pb-4 text-sm text-amber-700" role="status">{error}</p>}
+      {required > 0 && <div className="mt-3 h-2 rounded-full bg-slate-100 dark:bg-slate-700" role="progressbar" aria-label={resource.title + " watched progress"} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.floor(recorded / required * 100))}><div className="h-full rounded-full bg-blue-700 dark:bg-blue-400" style={{ width: Math.min(100, recorded / required * 100) + "%" }} /></div>}
     </article>
-  );
+    {open && !locked && <dialog ref={dialog} data-video-reader-id={resource.id} onCancel={(event) => { event.preventDefault(); close(); }} className="zd-reader-dialog fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-y-auto overscroll-contain bg-slate-950/90 p-2 sm:p-5" aria-label={"Watching " + resource.title}>
+      <div className="mx-auto max-w-5xl overflow-hidden rounded-2xl bg-white dark:bg-slate-900">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 p-4 dark:border-slate-700"><h2 className="min-w-0 break-words font-bold text-slate-900 dark:text-white">{resource.title}</h2><button autoFocus type="button" onClick={close} aria-label="Close video reader" className="min-h-11 shrink-0 rounded-xl border border-slate-200 px-4 text-sm font-bold dark:border-slate-700">Close</button></div>
+        {loading && <p role="status" className="p-5 text-sm">Opening video…</p>}
+        {error && <p role="alert" className="p-5 text-sm text-rose-700 dark:text-rose-300">{error} Close and reopen to retry.</p>}
+        {src && <video key={src} ref={(element) => { if (element) video.current = element; }} data-playback-epoch="0" src={src} controls playsInline preload="metadata" className="aspect-video w-full bg-black" onLoadedMetadata={resume} onPlay={(event) => pauseOthers(event.currentTarget)} onPlaying={(event) => { pauseOthers(event.currentTarget); setBuffering(false); breakPlayback(event.currentTarget); }} onWaiting={(event) => { setBuffering(true); breakPlayback(event.currentTarget); }} onSeeking={(event) => breakPlayback(event.currentTarget)} onRateChange={(event) => breakPlayback(event.currentTarget)} onPause={(event) => { breakPlayback(event.currentTarget); persist(event.currentTarget); }} onEnded={(event) => { breakPlayback(event.currentTarget); persist(event.currentTarget); }} onError={() => setError("The video cannot be played. Check the source, connection or supported format.")} />}
+        {buffering && !error && <p className="p-3 text-xs" role="status">Buffering…</p>}
+        <p className="p-4 text-sm text-slate-600 dark:text-slate-300">Continuous normal-speed playback earns learning time. Paused, buffering, seeking and hidden-tab time do not qualify. Previously credited intervals are not counted again.</p>
+      </div>
+    </dialog>}
+  </>;
 }
 
 function PdfResource(props) { return <DocumentReaderCard {...props} />; }
@@ -280,9 +265,21 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
   const [loadError, setLoadError] = useState(false);
   const [reload, setReload] = useState(0);
   const submitting = useRef(false);
+  const [pending, setPending] = useState(null);
+  const attemptEpoch = useRef(0);
+  const ownerKey = () => { const user = getCurrentUser(); return JSON.stringify([user?.id, user?.role, user?.selectedRoleId]); };
+  const owner = ownerKey();
+  const storageKey = "zd-assessment:" + encodeURIComponent(owner) + ":" + courseSlug + ":" + (test?.id || "module");
+  const signature = (value) => JSON.stringify([value?.passPercentage, value?.answerLockMode, (value?.questions || []).map((question) => [question.id, question.question, question.questionType, question.options, question.points])]);
+  const readDraft = () => { try { return JSON.parse(window.sessionStorage.getItem(storageKey) || "null"); } catch { return null; } };
+  const writeDraft = (value) => { try { if (value) window.sessionStorage.setItem(storageKey, JSON.stringify(value)); else window.sessionStorage.removeItem(storageKey); } catch {} };
 
   useEffect(() => {
     let active = true;
+    attemptEpoch.current += 1;
+    submitting.current = false;
+    setBusy(false);
+    setPending(null);
     const initial = normalizeTest(test);
     setCurrentTest(initial);
     setAnswers({});
@@ -297,21 +294,38 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
     setLoading(true);
     const request = initial.id ? getTrainingTestById(initial.id) : getTrainingTest(courseSlug);
     request.then((data) => {
-      if (!active) return;
+      if (!active || ownerKey() !== owner) return;
       const loaded = normalizeTest(data);
       if (!loaded) throw new Error("The test could not be loaded. Please reload it.");
       setCurrentTest(loaded);
       setLockedAnswers(loaded.lockedAnswers);
-      setAnswers({ ...loaded.lockedAnswers });
-      setResult(loaded.lastResult || null);
+      const draft = readDraft();
+      const latest = loaded.lastResult || null;
+      if (draft?.reference && latest?.submissionId === draft.reference) {
+        writeDraft(null);
+        setAnswers({ ...loaded.lockedAnswers });
+        setResult(latest);
+      } else if (draft?.reference && /^[0-9a-f-]{36}$/i.test(draft.reference)) {
+        // A possibly committed attempt must be reconciled before a new one starts.
+        setPending(draft);
+        setAnswers({ ...answerMap(draft.answers), ...loaded.lockedAnswers });
+        setResult(null);
+      } else if (draft?.signature === signature(loaded) && Number(draft.baseAttempt || 0) === Number(loaded.attemptsUsed || 0)) {
+        setAnswers({ ...answerMap(draft.answers), ...loaded.lockedAnswers });
+        setResult(null);
+      } else {
+        writeDraft(null);
+        setAnswers({ ...loaded.lockedAnswers });
+        setResult(latest);
+      }
     }).catch((requestError) => {
       if (!active) return;
       setError(requestError.message || "Could not load your test and saved answers.");
       setLoadError(true);
     }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+    return () => { active = false; attemptEpoch.current += 1; };
     // Counters refreshed by the page heartbeat must not reset an in-progress answer form.
-  }, [test?.id, test?.isAvailable, courseSlug, reload]);
+  }, [test?.id, test?.isAvailable, courseSlug, reload, owner]);
 
   const questions = currentTest?.questions || [];
   const locked = (id) => Object.prototype.hasOwnProperty.call(lockedAnswers, String(id));
@@ -319,49 +333,92 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
   const attemptsRemain = currentTest?.attemptsRemaining == null || currentTest.attemptsRemaining > 0;
   const canSubmit = !loading && !loadError && currentTest?.isAvailable !== false
     && currentTest?.canSubmit !== false && !currentTest?.configurationError && questions.length > 0 && attemptsRemain;
-  const canRetry = canSubmit && !allLocked;
+  const canRetry = canSubmit && !allLocked && !pending;
+
+  useEffect(() => {
+    if (loading || loadError || result || pending || !currentTest || currentTest.isAvailable === false) return;
+    if (Object.keys(answers).length) writeDraft({ signature: signature(currentTest), baseAttempt: currentTest.attemptsUsed || 0, answers });
+  }, [answers, loading, loadError, result, pending, currentTest]);
+
+  function acceptResult(saved) {
+    if (!saved || typeof saved.passed !== "boolean") throw new Error("The result could not be confirmed.");
+    writeDraft(null);
+    setPending(null);
+    const frozen = answerMap(saved.lockedAnswers);
+    setLockedAnswers(frozen);
+    setCurrentTest((current) => ({ ...current, attemptsUsed: saved.attemptsUsed, attemptsRemaining: saved.attemptsRemaining,
+      canSubmit: saved.attemptsRemaining == null || saved.attemptsRemaining > 0 }));
+    setResult(saved);
+    setError("");
+    onCompleted?.(saved);
+  }
+
+  async function checkSavedAttempt() {
+    if (!pending || submitting.current) return;
+    submitting.current = true; setBusy(true);
+    const epoch = attemptEpoch.current;
+    try {
+      const saved = await getTrainingSubmission(currentTest.id, pending.reference);
+      if (ownerKey() !== owner || attemptEpoch.current !== epoch) return;
+      if (saved) acceptResult(saved);
+      else setError("No saved result is visible yet. Check again or deliberately resend the same submission reference and answers.");
+    } catch (cause) {
+      if (ownerKey() === owner && attemptEpoch.current === epoch) setError(cause.message || "The saved result could not be checked.");
+    } finally { if (attemptEpoch.current === epoch && ownerKey() === owner) { submitting.current = false; setBusy(false); } }
+  }
 
   async function submit(event) {
     event.preventDefault();
     if (submitting.current || !canSubmit) return;
-    if (questions.some((question) => !String(answers[question.id] ?? "").trim())) {
+    if (pending && pending.signature !== signature(currentTest)) {
+      setError("The test configuration changed. Check the existing submission reference; do not resend different answers.");
+      return;
+    }
+    const submitted = pending ? pending.answers : answers;
+    if (questions.some((question) => !String(submitted[question.id] ?? "").trim())) {
       setError("Answer every question before submitting the test.");
       return;
     }
+    if (!window.confirm(pending ? "Resend this exact submission reference and answers?" : "Submit these answers for final grading?")) return;
+    const reference = pending?.reference || createSubmissionReference();
+    const draft = { reference, answers: { ...submitted }, signature: signature(currentTest), baseAttempt: currentTest.attemptsUsed || 0 };
     submitting.current = true;
     setBusy(true);
+    setPending(draft);
+    writeDraft(draft);
     setError("");
+    const epoch = attemptEpoch.current;
+    const current = () => attemptEpoch.current === epoch && ownerKey() === owner;
     try {
       const response = currentTest.id
-        ? await submitTrainingTestById(currentTest.id, answers)
-        : await submitTrainingTest(courseSlug, answers);
-      const saved = response?.result;
-      if (!saved || typeof saved !== "object" || typeof saved.passed !== "boolean") {
-        throw new Error("The result could not be displayed. Reload this test to check whether your attempt was saved.");
+        ? await submitTrainingTestById(currentTest.id, submitted, reference)
+        : await submitTrainingTest(courseSlug, submitted, reference);
+      if (current()) acceptResult(response?.result);
+    } catch (cause) {
+      if (!current()) return;
+      // Never send another POST automatically. Reconcile the exact UUID instead.
+      if (currentTest.id && (!cause.status || cause.status >= 500 || [408, 409].includes(cause.status))) {
+        try {
+          const saved = await getTrainingSubmission(currentTest.id, reference);
+          if (current() && saved) { acceptResult(saved); return; }
+        } catch { /* retain the original reference and answers */ }
       }
-      const frozen = answerMap(saved.lockedAnswers);
-      setLockedAnswers(frozen);
-      setCurrentTest((current) => ({
-        ...current,
-        attemptsUsed: saved.attemptsUsed,
-        attemptsRemaining: saved.attemptsRemaining,
-        canSubmit: saved.attemptsRemaining == null || saved.attemptsRemaining > 0,
-      }));
-      setResult(saved);
-      onCompleted?.(saved);
-    } catch (requestError) {
-      setError(requestError.message || "Could not submit the test. Your selected answers are still here.");
+      if (!current()) return;
+      if (cause.status === 422) {
+        setPending(null);
+        writeDraft({ signature: signature(currentTest), baseAttempt: currentTest.attemptsUsed || 0, answers: submitted });
+      }
+      setError(cause.message || "Could not confirm the test submission. Your selected answers are still here.");
     } finally {
-      submitting.current = false;
-      setBusy(false);
+      if (current()) { submitting.current = false; setBusy(false); }
     }
   }
 
   function reset() {
-    // Keep every frozen value selected; an empty reset leaves disabled questions unanswered.
     setAnswers({ ...lockedAnswers });
     setResult(null);
     setError("");
+    writeDraft({ signature: signature(currentTest), baseAttempt: currentTest.attemptsUsed || 0, answers: { ...lockedAnswers } });
   }
 
   if (!currentTest) return null;
@@ -384,6 +441,7 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
       {unavailable && <p className="mt-4 rounded-xl bg-slate-50 p-4 text-sm text-slate-600"><LockKeyhole size={16} className="mr-2 inline" /> Complete the required training available to you to open this test.</p>}
       {loading && <p className="mt-4 text-sm text-slate-500" role="status">Loading your test and saved answers...</p>}
       {(error || currentTest.configurationError) && <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">{error || currentTest.configurationError}{loadError && <button type="button" onClick={() => setReload((value) => value + 1)} className="ml-3 font-bold underline">Reload test</button>}</div>}
+      {pending && <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200"><p className="font-bold">Submission confirmation pending</p><p className="mt-1 break-all text-xs">{pending.reference}</p><p className="mt-2">Check the saved attempt before starting another. Your original answers and reference are retained in this tab.</p><button type="button" disabled={busy} onClick={checkSavedAttempt} className="mt-3 min-h-11 rounded-xl border border-amber-300 px-4 font-bold">Check saved attempt</button></div>}
       {!loading && !attemptsRemain && <p className="mt-3 text-sm font-semibold text-slate-600">You have used all the attempts allowed for this test. Your saved result remains available below.</p>}
       {!loading && result && (
         <div className={`mt-4 rounded-2xl border p-4 ${result.passed ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`} role="status">
@@ -392,6 +450,7 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
             <span className="rounded-full bg-white/80 px-3 py-1.5 text-sm font-extrabold text-slate-800">Score {result.score}%</span>
             <span className="text-xs font-semibold text-slate-600">{result.earnedPoints} / {result.totalPoints} points · Required {result.passPercentage}%</span>
           </div>
+          <div className="mt-3 flex flex-wrap gap-2 text-xs font-semibold text-slate-600"><span>Attempt {result.attemptNumber ?? "—"}</span>{result.submittedAt && <span>· {new Date(result.submittedAt).toLocaleString()}</span>}{result.attemptsRemaining != null && <span>· {result.attemptsRemaining} attempts remaining</span>}</div>
           <ul className="mt-4 space-y-3">{review.map((item, index) => (
             <li key={`${item.id}-${index}`} className="rounded-xl bg-white/75 p-3 text-sm">
               <p className="font-bold text-slate-800">{typeof item.question === "string" ? item.question : "Question"}</p>
@@ -400,7 +459,7 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
               {typeof item.correctAnswer === "string" && <p className="mt-1 text-slate-700">Correct answer: {item.correctAnswer}</p>}
             </li>
           ))}</ul>
-          {result.reviewUnavailable && <p className="mt-3 text-sm text-slate-600">The score was saved, but detailed review is unavailable for this older attempt.</p>}
+          {result.reviewUnavailable && <p className="mt-3 text-sm text-slate-600">The score was saved, but detailed question review is unavailable or disabled.</p>}
           {result.passed && <p className="mt-3 text-sm font-semibold text-emerald-800">{currentTest.placementType === "module" ? (result.courseCompleted ? "Your module is complete." : "Test passed. Complete the module's required learning time to finish it.") : "Test passed."}</p>}
           {!result.passed && canRetry && <button type="button" onClick={reset} className="mt-3 min-h-11 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white">Retry test</button>}
           {!result.passed && allLocked && <p className="mt-3 text-sm font-semibold text-amber-900">Your submitted answers are locked. Contact an administrator if this attempt needs review.</p>}
@@ -410,7 +469,7 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
         <form onSubmit={submit} className="mt-4 space-y-3">
           {questions.map((question, index) => {
             const frozen = locked(question.id);
-            const disabled = frozen || busy || !canSubmit;
+            const disabled = frozen || busy || !canSubmit || Boolean(pending);
             return (
               <fieldset key={question.id} disabled={disabled} className={`rounded-2xl border p-4 ${frozen ? "border-amber-200 bg-amber-50/40" : "border-slate-200 bg-slate-50/70"}`}>
                 <legend className="sr-only">Question {index + 1}</legend>
@@ -425,7 +484,7 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
               </fieldset>
             );
           })}
-          <button type="submit" disabled={busy || !canSubmit} className="min-h-12 w-full rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-900/10 disabled:opacity-60 sm:w-auto">{busy ? "Checking answers..." : "Submit test"}</button>
+          <button type="submit" disabled={busy || !canSubmit} className="min-h-12 w-full rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-900/10 disabled:opacity-60 sm:w-auto">{busy ? "Checking answers..." : pending ? "Resend same submission" : "Submit test"}</button>
         </form>
       )}
     </section>
@@ -436,17 +495,18 @@ function TrainingTest({ course, onCompleted }) {
   return course.test ? <TestRunner test={course.test} courseSlug={course.slug} onCompleted={onCompleted} alreadyPassed={course.testPassed} /> : null;
 }
 
-function CourseView({ slug }) {
+function CourseView({ slug, sectionSlug = null }) {
   const [course, setCourse] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [progressError, setProgressError] = useState("");
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState("order");
   const courseRef = useRef(null);
   const pageEpoch = useRef(0);
   const refreshEpoch = useRef(0);
   const visibleResources = useRef(new Map());
   const readyResources = useRef(new Map());
-  const playingVideos = useRef(new Set());
   courseRef.current = course;
   const isAdmin = Boolean(getCurrentUser()?.role === "admin");
 
@@ -454,32 +514,16 @@ function CourseView({ slug }) {
     readyResources.current.set(String(resourceId), Boolean(ready));
   }, []);
 
-  // Only one video plays at a time. A visible video earns resource time while playing.
+  // Native video play events are captured before another player can continue.
   useEffect(() => {
-    const resourceKey = (target) => target?.closest?.("[data-resource-id]")?.getAttribute("data-resource-id");
     const onPlay = (event) => {
       const target = event.target;
-      if (target?.tagName !== "VIDEO") return;
-      document.querySelectorAll("video").forEach((other) => {
-        if (other !== target) other.pause();
-      });
-      const key = resourceKey(target);
-      if (key) playingVideos.current.add(key);
+      if (target?.tagName === "VIDEO") document.querySelectorAll("video").forEach((other) => { if (other !== target && !other.paused) other.pause(); });
     };
-    const onPause = (event) => {
-      const key = resourceKey(event.target);
-      if (key) playingVideos.current.delete(key);
-    };
-    document.addEventListener("playing", onPlay, true);
-    document.addEventListener("pause", onPause, true);
-    document.addEventListener("ended", onPause, true);
-    document.addEventListener("waiting", onPause, true);
+    document.addEventListener("play", onPlay, true);
     return () => {
-      document.removeEventListener("playing", onPlay, true);
-      document.removeEventListener("pause", onPause, true);
-      document.removeEventListener("ended", onPause, true);
-      document.removeEventListener("waiting", onPause, true);
-      playingVideos.current.clear();
+      document.removeEventListener("play", onPlay, true);
+      document.querySelectorAll("video").forEach((element) => { if (!element.paused) element.pause(); });
     };
   }, []);
 
@@ -553,7 +597,7 @@ function CourseView({ slug }) {
       observer.disconnect();
       visibleResources.current.clear();
     };
-  }, [course?.slug, resourceSignature, loading]);
+  }, [course?.slug, resourceSignature, loading, sectionSlug, search, sort]);
 
   // This is the page's only heartbeat. A second PDF timer used to compete with it for
   // the same elapsed seconds. Attribute each visible interval once and flush on a scope change.
@@ -565,18 +609,26 @@ function CourseView({ slug }) {
     let mounted = true;
     let lastTick = performance.now();
     let segment = null;
+    let playbackSample = null;
     const queue = [];
     let sending = false;
 
     const scope = () => {
       const current = courseRef.current;
       if (!current || current.slug !== courseSlug || userScope() !== initialScope || document.visibilityState !== "visible") return null;
-      const allResources = [
-        ...current.resources.map((resource) => ({ resource, section: null })),
-        ...current.sections.flatMap((section) => section.resources.map((resource) => ({ resource, section }))),
-      ];
+      const allResources = sectionSlug
+        ? current.sections.filter((section) => section.slug === sectionSlug).flatMap((section) => section.resources.map((resource) => ({ resource, section })))
+        : current.resources.map((resource) => ({ resource, section: null }));
       // A focused native dialog makes the underlying cards inert; choose the
       // actual open PDF rather than whichever underlying card intersects most.
+      const videoDialog = document.querySelector("dialog[data-video-reader-id][open]");
+      if (videoDialog) {
+        const videoId = videoDialog.getAttribute("data-video-reader-id");
+        const item = allResources.find(({ resource }) => String(resource.id) === videoId && resource.type === "video" && resource.isUnlocked !== false);
+        const element = videoDialog.querySelector("video");
+        if (!item || !element) return null;
+        return { key: "resource:" + videoId, resourceId: item.resource.id, sectionSlug: item.section?.slug || null, element };
+      }
       const readerId = document.querySelector("dialog[data-pdf-reader-id][open]")?.getAttribute("data-pdf-reader-id");
       if (readerId != null) {
         const item = allResources.find(({ resource }) => String(resource.id) === readerId && resource.type === "pdf" && resource.isUnlocked !== false);
@@ -586,11 +638,16 @@ function CourseView({ slug }) {
       const candidates = allResources.filter(({ resource }) => resource.isUnlocked !== false && visibleResources.current.has(String(resource.id)));
       candidates.sort((left, right) => (visibleResources.current.get(String(right.resource.id)) || 0) - (visibleResources.current.get(String(left.resource.id)) || 0));
       const selected = candidates[0];
-      if (!selected) return { key: "course", resourceId: null, sectionSlug: null };
+      if (!selected) {
+        const text = [...document.querySelectorAll("[data-learning-text]")].find((node) => node.textContent.trim() && node.getBoundingClientRect().bottom > 0 && node.getBoundingClientRect().top < window.innerHeight);
+        const bounds = text?.getBoundingClientRect();
+        if (!text || !text.textContent.trim() || !bounds || bounds.bottom <= 0 || bounds.top >= window.innerHeight) return null;
+        return { key: sectionSlug ? "section:" + sectionSlug : "course", resourceId: null, sectionSlug };
+      }
       const { resource, section } = selected;
       const id = String(resource.id);
       if (resource.type === "pdf" && !readyResources.current.get(id)) return null;
-      if (resource.type === "video" && !playingVideos.current.has(id)) return null;
+      if (resource.type === "video") return null; // only an open, qualifying native video earns time
       return { key: `resource:${id}`, resourceId: resource.id, sectionSlug: section?.slug || null };
     };
 
@@ -604,7 +661,7 @@ function CourseView({ slug }) {
           const controller = new AbortController();
           const timeout = window.setTimeout(() => controller.abort(), 20000);
           try {
-            const saved = await recordTime(courseSlug, pending.seconds, pending.sectionSlug, pending.resourceId, { keepalive: true, signal: controller.signal });
+            const saved = await recordTime(courseSlug, pending.seconds, pending.sectionSlug, pending.resourceId, { keepalive: true, signal: controller.signal, videoIntervals: pending.videoIntervals, videoPositionMs: pending.videoPositionMs });
             if (mounted && userScope() === initialScope) {
               const shouldRefresh = needsTrainingRefresh(courseRef.current, saved);
               setCourse((current) => applyTrainingHeartbeat(current, saved));
@@ -626,8 +683,8 @@ function CourseView({ slug }) {
     const enqueue = (keepFraction = false) => {
       if (!segment) return;
       const seconds = Math.min(120, Math.floor(segment.seconds));
-      if (seconds > 0) queue.push({ ...segment, seconds });
-      segment = keepFraction ? { ...segment, seconds: segment.seconds - seconds } : null;
+      if (seconds > 0) queue.push({ key: segment.key, resourceId: segment.resourceId, sectionSlug: segment.sectionSlug, seconds, videoIntervals: segment.videoIntervals, videoPositionMs: segment.videoPositionMs });
+      segment = keepFraction && !segment.videoIntervals ? { ...segment, seconds: segment.seconds - seconds } : null;
       if (queue.length) void send();
     };
 
@@ -637,8 +694,25 @@ function CourseView({ slug }) {
       const elapsed = Math.max(0, Math.min(2, (now - lastTick) / 1000));
       lastTick = now;
       const active = scope();
-      if (!active) { enqueue(); return; }
+      if (!active) { playbackSample = null; enqueue(); return; }
       if (segment && segment.key !== active.key) enqueue();
+      if (active.element) {
+        const video = active.element;
+        const sample = samplePlayback(playbackSample, {
+          key: active.key, now, currentTime: video.currentTime, paused: video.paused,
+          seeking: video.seeking, ended: video.ended, readyState: video.readyState,
+          playbackRate: video.playbackRate, epoch: video.dataset.playbackEpoch,
+        });
+        playbackSample = sample.state;
+        if (!sample.interval) { enqueue(); return; }
+        segment ||= { key: active.key, resourceId: active.resourceId, sectionSlug: active.sectionSlug, seconds: 0, videoIntervals: [] };
+        segment.videoIntervals = mergePlaybackIntervals(segment.videoIntervals, sample.interval);
+        segment.videoPositionMs = sample.interval.end;
+        segment.seconds += (sample.interval.end - sample.interval.start) / 1000;
+        if (segment.seconds >= 15) enqueue();
+        return;
+      }
+      playbackSample = null;
       segment ||= { ...active, seconds: 0 };
       segment.seconds += elapsed;
       if (segment.seconds >= 15) enqueue(true);
@@ -646,6 +720,7 @@ function CourseView({ slug }) {
 
     const onVisibility = () => {
       lastTick = performance.now();
+      playbackSample = null;
       if (document.visibilityState !== "visible") enqueue();
     };
     const onPageHide = () => enqueue();
@@ -659,7 +734,7 @@ function CourseView({ slug }) {
       window.removeEventListener("pagehide", onPageHide);
       enqueue();
     };
-  }, [course?.slug, isAdmin, refreshCourse, loading]);
+  }, [course?.slug, isAdmin, refreshCourse, loading, sectionSlug]);
 
   const onTestCompleted = (result) => {
     setCourse((current) => current ? {
@@ -674,6 +749,28 @@ function CourseView({ slug }) {
 
   if (loading) return <div className="mx-auto min-h-[55vh] max-w-5xl px-4 py-20 text-center text-sm font-semibold text-slate-500">Loading training...</div>;
   if (!course) return <section className="mx-auto max-w-4xl px-4 py-12"><div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800" role="alert">{error || "Training not found."}</div><Link href="/training" className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white/80 px-4 py-2.5 text-sm font-semibold text-slate-700"><ArrowLeft size={15} /> Back to training</Link></section>;
+
+  if (sectionSlug) {
+    const section = course.sections.find((item) => item.slug === sectionSlug);
+    const back = "/training/" + encodeURIComponent(course.slug);
+    if (!section) return <section className="mx-auto max-w-5xl px-4 py-10"><p role="alert" className="zd-section-card rounded-xl border p-5">This section is unavailable for your selected role or has been unpublished.</p><Link href={back} className="mt-4 inline-flex min-h-11 items-center gap-2 font-bold text-blue-700"><ArrowLeft size={16} /> Back to module</Link></section>;
+    const resources = section.resources.filter((resource) => resource.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+    if (sort === "title") resources.sort((a, b) => a.title.localeCompare(b.title));
+    if (sort === "progress") resources.sort((a, b) => b.progressSeconds - a.progressSeconds);
+    return <section className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
+      <nav aria-label="Breadcrumb" className="mb-5 flex flex-wrap gap-2 text-sm text-slate-500 dark:text-slate-400"><Link href="/training">Training</Link><span aria-hidden="true">/</span><Link href={back}>{course.title}</Link><span aria-hidden="true">/</span><span aria-current="page" className="font-semibold">{section.title}</span></nav>
+      <Link href={back} className="mb-5 inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold dark:border-slate-700"><ArrowLeft size={16} /> Back to module</Link>
+      <p className="text-xs font-bold uppercase tracking-widest text-blue-700 dark:text-blue-300">Section learning library</p><h1 className="mt-2 text-3xl font-extrabold text-slate-950 dark:text-white">{section.title}</h1>
+      <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{section.resources.length} learning materials · Select an available item to open its reader.</p>
+      {section.content.trim() && <div data-learning-text="section" className="mt-5"><SectionContent section={section} /></div>}
+      <div className="zd-section-card my-6 flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row">
+        <label className="min-w-0 flex-1"><span className="sr-only">Search documents</span><input aria-label="Search documents" className="min-h-11 w-full rounded-xl border border-slate-200 bg-transparent px-3 dark:border-slate-700" placeholder="Search PDFs, videos and images" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+        <label className="flex items-center gap-2 text-sm">Sort by <select aria-label="Sort documents" value={sort} onChange={(event) => setSort(event.target.value)} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-800"><option value="order">Admin order</option><option value="title">Title</option><option value="progress">Learning time</option></select></label>
+      </div>
+      {resources.length ? <ResourceSequence resources={resources} course={course} isAdmin={isAdmin} onReadyChange={onResourceReady} onTestCompleted={onTestCompleted} /> : <p className="zd-section-card rounded-xl border p-5 text-sm">{section.resources.length ? "No learning materials match your search." : "This section has no resources yet."}</p>}
+      {progressError && <p role="status" className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">{progressError}</p>}
+    </section>;
+  }
 
   const targetMinutes = Math.max(0, Number(course.estimatedMinutes || 0));
   const progressPercent = targetMinutes === 0 ? 100 : Math.min(100, Math.round((Number(course.progressSeconds || 0) / (targetMinutes * 60)) * 100));
@@ -692,7 +789,7 @@ function CourseView({ slug }) {
       <header className="animate-fade-up relative mt-4 overflow-hidden rounded-2xl border border-white/80 bg-white/80 p-5 shadow-xl shadow-blue-950/5 backdrop-blur sm:p-8">
         <div className="absolute -right-20 -top-28 h-72 w-72 rounded-full bg-cyan-100/60 blur-3xl" />
         <div className="relative grid gap-6 md:grid-cols-[1fr_230px] md:items-start">
-          <div className="flex min-w-0 items-start gap-4"><span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-50 to-cyan-100 text-blue-700 sm:h-16 sm:w-16"><CourseIcon name={course.icon} className="h-8 w-8" /></span><div className="min-w-0"><p className="text-xs font-bold uppercase tracking-[0.17em] text-blue-700">Training module</p><h1 className="mt-1 break-words text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">{course.title}</h1><p className="mt-3 bg-gradient-to-r from-blue-700 via-blue-600 to-cyan-600 bg-clip-text text-2xl font-black leading-tight text-transparent sm:text-3xl">{course.heroHeading || course.title}</p><p className="mt-3 max-w-3xl whitespace-pre-line text-sm font-semibold leading-7 text-slate-700 sm:text-base">{course.heroDescription || ""}</p>{course.overview && <p className="mt-3 max-w-3xl whitespace-pre-line text-sm leading-7 text-slate-600">{course.overview}</p>}</div></div>
+          <div className="flex min-w-0 items-start gap-4"><span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-50 to-cyan-100 text-blue-700 sm:h-16 sm:w-16"><CourseIcon name={course.icon} className="h-8 w-8" /></span><div className="min-w-0"><p className="text-xs font-bold uppercase tracking-[0.17em] text-blue-700">Training module</p><h1 className="mt-1 break-words text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">{course.title}</h1><p className="mt-3 bg-gradient-to-r from-blue-700 via-blue-600 to-cyan-600 bg-clip-text text-2xl font-black leading-tight text-transparent sm:text-3xl">{course.heroHeading || course.title}</p><p data-learning-text="course" className="mt-3 max-w-3xl whitespace-pre-line text-sm font-semibold leading-7 text-slate-700 sm:text-base">{course.heroDescription || ""}</p>{course.overview && <p data-learning-text="course" className="mt-3 max-w-3xl whitespace-pre-line text-sm leading-7 text-slate-600">{course.overview}</p>}</div></div>
           {!isAdmin && <div className="rounded-2xl border border-blue-100 bg-blue-50/80 p-4 sm:p-5"><div className="flex items-center justify-between gap-2"><p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-blue-700"><Clock3 size={14} /> Time spent</p>{course.isCompleted ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-800"><CheckCircle2 size={13} /> Complete</span> : <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-slate-600">In progress</span>}</div><p className="mt-2 text-xl font-black text-slate-900">{formatMinutes(course.progressSeconds)} <span className="text-sm font-semibold text-slate-500">/ {targetMinutes} min</span></p><div className="mt-3 h-2.5 overflow-hidden rounded-full bg-white"><div className={`h-full rounded-full transition-all duration-700 ${course.timeCompleted ? "bg-emerald-500" : "bg-gradient-to-r from-blue-700 to-cyan-500"}`} style={{ width: `${progressPercent}%` }} /></div><p className="mt-2 text-xs leading-5 text-slate-500">{course.testRequired ? (course.testPassed ? "Test passed · " : "Pass the test and ") : ""}{course.timeCompleted ? "Time requirement met" : "Time is saved while this page is open"}</p></div>}
         </div>
       </header>
@@ -723,19 +820,14 @@ function CourseView({ slug }) {
       {sections.length > 0 && <section className="mt-8 space-y-3" aria-label="Training sections">
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700 dark:text-blue-300">Learning library</p><h2 className="mt-1 text-2xl font-extrabold text-slate-950 dark:text-slate-100">Explore by section</h2></div><span className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-500 dark:border-slate-700 dark:text-slate-300">{sections.length} sections</span></div>
         {sections.map((section) => {
-          const pdfCount = (section.resources || []).filter((resource) => resource.type === "pdf").length;
-          return <details key={section.id || section.slug} className="zd-section-card group overflow-hidden rounded-2xl border" open={sections.length === 1 ? true : undefined}>
-            <summary className="flex cursor-pointer list-none items-center gap-4 p-4 transition hover:bg-blue-50/50 dark:hover:bg-slate-800/70 sm:p-5">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-300"><FileText size={22} /></div>
-              <div className="min-w-0 flex-1"><h3 className="text-base font-bold text-slate-950 dark:text-white">{section.title}</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{section.resources?.length || 0} learning materials · {pdfCount} PDF documents</p></div>
-              <span className="text-sm font-semibold text-blue-700 dark:text-blue-300 group-open:hidden">Browse</span><span className="hidden text-sm font-semibold text-blue-700 dark:text-blue-300 group-open:inline">Close</span>
-            </summary>
-            {pdfCount > 0 && <div className="border-t border-slate-100 px-4 py-2 dark:border-slate-800"><Link href={`/training/${encodeURIComponent(course.slug)}/sections/${encodeURIComponent(section.slug)}`} className="inline-flex min-h-10 items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-slate-800"><FileText size={16} /> Browse {pdfCount} PDF {pdfCount === 1 ? "document" : "documents"} in this section <span aria-hidden="true">→</span></Link></div>}
-            <div className="space-y-4 border-t border-slate-200 p-4 dark:border-slate-700 sm:p-5">
-              <SectionContent section={section} />
-              {section.resources?.length > 0 && <ResourceSequence resources={section.resources} course={course} isAdmin={isAdmin} onReadyChange={onResourceReady} onTestCompleted={onTestCompleted} />}
-            </div>
-          </details>;
+          const pdfCount = section.resources.filter((resource) => resource.type === "pdf").length;
+          const videoCount = section.resources.filter((resource) => resource.type === "video").length;
+          const completed = section.resources.filter((resource) => resource.isCompleted).length;
+          return <Link key={section.id || section.slug} href={"/training/" + encodeURIComponent(course.slug) + "/sections/" + encodeURIComponent(section.slug)} className="zd-section-card flex min-h-24 items-center gap-4 rounded-2xl border p-4 transition hover:border-blue-400 sm:p-5">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-300"><FileText size={22} /></span>
+            <div className="min-w-0 flex-1"><h3 className="font-bold text-slate-950 dark:text-white">{section.title}</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{pdfCount} PDFs · {videoCount} videos · {completed}/{section.resources.length} complete</p></div>
+            <span className="shrink-0 text-sm font-semibold text-blue-700 dark:text-blue-300">Open →</span>
+          </Link>;
         })}
       </section>}
       {!sections.length && course.overview && <section className="mt-8"><SectionContent section={{ title: "Module overview", content: course.overview, sectionType: "paragraph" }} /></section>}
@@ -756,6 +848,6 @@ function CourseView({ slug }) {
   );
 }
 
-export default function CourseClient({ slug }) {
-  return <AuthGuard><CourseView slug={slug} /></AuthGuard>;
+export default function CourseClient({ slug, sectionSlug = null }) {
+  return <AuthGuard><CourseView key={slug + ":" + (sectionSlug || "")} slug={slug} sectionSlug={sectionSlug} /></AuthGuard>;
 }

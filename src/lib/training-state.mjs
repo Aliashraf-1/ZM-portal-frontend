@@ -75,14 +75,14 @@ export function applyTrainingHeartbeat(course, saved) {
   const updateResources = (list) => list.map((resource) => {
     if (saved.resourceId == null || String(resource.id) !== String(saved.resourceId)) return resource;
     const seconds = number(saved.resourceSeconds, resource.progressSeconds);
-    return { ...resource, progressSeconds: seconds, isCompleted: seconds >= resource.requiredMinutes * 60 };
+    return { ...resource, progressSeconds: seconds, isCompleted: typeof saved.resourceCompleted === 'boolean' ? saved.resourceCompleted : seconds >= resource.requiredMinutes * 60 };
   });
   const sections = course.sections.map((section) => ({
     ...section,
     resources: updateResources(section.resources),
     ...(saved.sectionSlug === section.slug && saved.sectionSeconds != null ? {
       progressSeconds: number(saved.sectionSeconds),
-      isCompleted: number(saved.sectionSeconds) >= number(section.estimatedMinutes) * 60,
+      isCompleted: typeof saved.sectionCompleted === 'boolean' ? saved.sectionCompleted : section.isCompleted,
     } : {}),
   }));
   return {
@@ -101,7 +101,8 @@ export function needsTrainingRefresh(course, saved) {
   if (!course || !record(saved)) return false;
   if (!course.timeCompleted && saved.timeCompleted) return true;
   if (!course.testPassed && saved.testPassed) return true;
+  if (!course.isCompleted && saved.courseCompleted) return true;
   const all = [...course.resources, ...course.sections.flatMap((section) => section.resources)];
   const resource = all.find((item) => String(item.id) === String(saved.resourceId));
-  return Boolean(resource && !resource.isCompleted && number(saved.resourceSeconds) >= resource.requiredMinutes * 60);
+  return Boolean(resource && !resource.isCompleted && (saved.resourceCompleted === true || (saved.resourceCompleted == null && number(saved.resourceSeconds) >= resource.requiredMinutes * 60)));
 }
