@@ -403,3 +403,47 @@ test('role creation remains visible when the independent module lookup fails', a
   await expect(page.getByRole('main').getByRole('alert')).toContainText('Training sections are temporarily unavailable');
   expect(creations).toBe(1);
 });
+
+test('section library lists server-assigned PDFs, supports search and opens reader only on demand', async ({ page }) => {
+  let pdfRequests = 0;
+  const sectionCourse = { ...course, sections: [{ ...section, resources: [pdfResource] }], resources: [] };
+  await mockPortal(page, {
+    user: learner,
+    resolveApi: async ({ route, path }) => {
+      if (path !== '/api/training/courses/pdf-check') return false;
+      await route.fulfill({ json: { course: sectionCourse } });
+      return true;
+    },
+  });
+  await page.route('**/storage/test-reading.pdf', (route) => {
+    pdfRequests++;
+    return route.fulfill({ contentType: 'application/pdf', body: createPdf() });
+  });
+  await page.goto('/training/pdf-check/sections/introduction');
+  await expect(page.getByRole('heading', { name: 'Introduction' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open Reading PDF' })).toBeVisible();
+  expect(pdfRequests).toBe(0);
+  await page.getByRole('textbox', { name: 'Search documents' }).fill('no match');
+  await expect(page.getByRole('button', { name: 'Open Reading PDF' })).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Search documents' }).fill('reading');
+  await expectRenderedPage(page, 1);
+  expect(pdfRequests).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Close PDF reader' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('missing or restricted section does not reveal PDFs', async ({ page }) => {
+  await mockPortal(page, {
+    user: learner,
+    resolveApi: async ({ route, path }) => {
+      if (path === '/api/training/courses/pdf-check') {
+        await route.fulfill({ json: { course: { ...course, sections: [] } } });
+        return true;
+      }
+      return false;
+    },
+  });
+  await page.goto('/training/pdf-check/sections/hidden');
+  await expect(page.getByRole('alert')).toContainText('unavailable');
+  await expect(page.getByRole('button', { name: 'Open Reading PDF' })).toHaveCount(0);
+});
