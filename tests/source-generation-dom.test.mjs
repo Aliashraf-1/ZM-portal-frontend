@@ -184,7 +184,10 @@ async function selectPdfUpload(container) {
 test('a confirmed upload stays successful and visible when the resource-list refresh fails', async () => {
   const state = await editor({ initialTab: 'Resources', uploadMode: 'confirmed' });
   await selectPdfUpload(view.container);
-  await click(button(view.container, 'Add resource'));
+  // JSDOM's synthetic FileList does not satisfy native required-file validation.
+  // Dispatch submit to test the actual React handler; browser coverage uses real files.
+  await act(async () => { button(view.container, 'Add resource').closest('form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); });
+  await settle();
   assert.equal(state.uploadCalls, 1);
   assert.match(view.container.textContent, /Upload complete.*resource list could not be refreshed/i);
   assert.ok([...view.container.querySelectorAll('input')].some((input) => input.value === 'Confirmed lesson'));
@@ -194,7 +197,10 @@ test('a confirmed upload stays successful and visible when the resource-list ref
 test('the editor checks the pending upload reference without issuing a second mutation', async () => {
   const state = await editor({ initialTab: 'Resources', uploadMode: 'uncertain' });
   await selectPdfUpload(view.container);
-  await click(button(view.container, 'Add resource'));
+  // JSDOM's synthetic FileList does not satisfy native required-file validation.
+  // Dispatch submit to test the actual React handler; browser coverage uses real files.
+  await act(async () => { button(view.container, 'Add resource').closest('form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); });
+  await settle();
   assert.match(view.container.textContent, /Pending upload reference/);
   await click(button(view.container, 'Check saved upload'));
   assert.equal(state.uploadCalls, 1);
