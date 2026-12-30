@@ -81,15 +81,6 @@ export default function AiAssessmentPanel({ module, sections, resources, onDraft
     // Deliberately sequential: each step commits one bounded batch. No automatic
     // POST replay after ambiguous network errors. Reload the stored job first.
     while(validSession(token,epoch)&&next.status!=="complete"){
-      if(next.status==="running"){
-        await sleep(1800);
-        if(!validSession(token,epoch))break;
-        const response=await apiRequest("admin/ai-jobs/"+next.id,{auth:token});
-        if(!validSession(token,epoch))break;
-        next=response.job;record(next);
-        // An interrupted request may leave an expired lease; explicit resume is safe.
-        if(next.status==="running"){setStatus("A provider call is still running. Check the saved job again or resume after its lease expires.");break;}
-      }
       try{
         const response=await apiRequest("admin/ai-jobs/"+next.id+"/step",{method:"POST",auth:token,timeoutMs:110000});
         if(!validSession(token,epoch))break;
@@ -102,6 +93,7 @@ export default function AiAssessmentPanel({ module, sections, resources, onDraft
         }
         throw cause;
       }
+      if(next.status==="running"){setStatus("A provider call is still running. Check the saved job or explicitly resume after its lease expires.");break;}
       if(next.status==="paused"){setStatus(next.message||"Generation paused. Validated questions are saved.");break;}
       if(next.status!=="complete")await sleep(700);
     }
