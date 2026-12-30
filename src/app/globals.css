@@ -9,13 +9,14 @@
   --zd-muted: #63748b;
   --zd-blue: #1768d2;
   --zd-cyan: #20b5cc;
-  --zd-bg: #f7faff;
+  --zd-bg: #f4f7fb;
   --zd-surface: #ffffff;
   --zd-surface-soft: #f1f6fc;
-  --zd-border: #e2e8f0;
+  --zd-border: #dbe4f0;
   --zd-text: #10233f;
   --zd-text-muted: #63748b;
-  --zd-nav-bg: rgba(255, 255, 255, 0.75);
+  --zd-nav-bg: rgba(255, 255, 255, 0.92);
+  --zd-card-shadow: 0 9px 32px rgba(15, 44, 91, 0.07);
 }
 
 .dark {
@@ -30,7 +31,8 @@
   --zd-border: #283449;
   --zd-text: #e8eef7;
   --zd-text-muted: #93a3b8;
-  --zd-nav-bg: rgba(19, 28, 46, 0.78);
+  --zd-nav-bg: rgba(19, 28, 46, 0.9);
+  --zd-card-shadow: 0 10px 32px rgba(0, 0, 0, 0.24);
 }
 
 * {
@@ -220,3 +222,14 @@ details > summary::-webkit-details-marker {
   /* ---- Dividers ---- */
   .dark .divide-slate-100 > * + * { border-color: color-mix(in srgb, var(--zd-border) 50%, transparent); }
 }
+
+/* Shared library surfaces: restrained navy elevation in both themes. */
+.zd-document-card, .zd-section-card {
+  background: var(--zd-surface);
+  border-color: var(--zd-border);
+  box-shadow: var(--zd-card-shadow);
+  color: var(--zd-text);
+}
+.zd-document-card { transition: border-color 160ms ease, box-shadow 160ms ease; }
+.zd-document-card:hover { border-color: var(--zd-blue); }
+.zd-section-card > summary:focus-visible { outline: 3px solid var(--zd-blue); outline-offset: -3px; }

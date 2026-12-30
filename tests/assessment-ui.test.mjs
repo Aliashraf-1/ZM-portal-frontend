@@ -59,6 +59,7 @@ async function renderCourse({ course = baseCourse, loadedTest = baseTest, submit
     'vidflowx/styles.css': {},
     '@/components/AuthGuard': ({ children }) => children,
     '@/components/PdfViewer': pdf || (() => null),
+    '@/components/DocumentReaderCard': pdf || (() => null),
     '@/lib/auth': { getCurrentUser: () => learner },
     '@/lib/content': content,
     '@/lib/progress': { recordTime: async (...args) => {

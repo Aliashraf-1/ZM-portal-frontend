@@ -66,6 +66,11 @@ async function mockPortal(page, { user = admin, resolveApi } = {}) {
 }
 
 async function expectRenderedPage(page, number, colour = 'blue') {
+  const openReader = page.getByRole('button', { name: 'Open Reading PDF', exact: true });
+  if (!(await page.getByRole('dialog', { name: 'Reading Reading PDF' }).isVisible())) {
+    await expect(openReader).toBeVisible();
+    await openReader.click();
+  }
   const canvas = page.getByRole('img', { name: `Reading PDF, page ${number}`, exact: true });
   await expect(canvas).toBeVisible();
   await expect.poll(() => canvas.evaluate((element, expectedColour) => {
@@ -201,13 +206,14 @@ test('a forbidden private PDF stays hidden and an explicit retry renders after a
     },
   });
   await page.goto('/training/pdf-check');
-  await expect(page.getByRole('main').getByRole('alert')).toContainText('do not have permission');
+  await page.getByRole('button', { name: 'Open Reading PDF' }).click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('do not have permission');
   await expect(page.getByRole('img', { name: 'Reading PDF, page 1', exact: true })).not.toBeVisible();
   expect(requests).toBe(1);
   allowed = true;
   await page.getByRole('button', { name: 'Retry PDF', exact: true }).click();
   await expectRenderedPage(page, 1);
-  await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveCount(0);
 });
 
 test('an external PDF never receives the portal bearer token and fits a mobile viewport', async ({ page }) => {
@@ -242,11 +248,12 @@ test('an unreadable PDF shows an actionable error and retry renders a recovered 
   await mockPortal(page);
   await page.route('**/storage/test-reading.pdf', (route) => route.fulfill({ contentType: 'application/pdf', body: invalid ? Buffer.from('not a PDF') : createPdf() }));
   await page.goto('/training/pdf-check');
-  await expect(page.getByRole('main').getByRole('alert')).toContainText('not a readable PDF');
+  await page.getByRole('button', { name: 'Open Reading PDF' }).click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('not a readable PDF');
   invalid = false;
   await page.getByRole('button', { name: 'Retry PDF', exact: true }).click();
   await expectRenderedPage(page, 1);
-  await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveCount(0);
 });
 
 test('locked PDFs are not fetched and render when the same resource unlocks', async ({ page }) => {
@@ -396,4 +403,48 @@ test('role creation remains visible when the independent module lookup fails', a
   await expect(page.getByRole('heading', { name: 'Calling Agent', exact: true })).toBeVisible();
   await expect(page.getByRole('main').getByRole('alert')).toContainText('Training sections are temporarily unavailable');
   expect(creations).toBe(1);
+});
+
+test('section library lists server-assigned PDFs, supports search and opens reader only on demand', async ({ page }) => {
+  let pdfRequests = 0;
+  const sectionCourse = { ...course, sections: [{ ...section, resources: [pdfResource] }], resources: [] };
+  await mockPortal(page, {
+    user: learner,
+    resolveApi: async ({ route, path }) => {
+      if (path !== '/api/training/courses/pdf-check') return false;
+      await route.fulfill({ json: { course: sectionCourse } });
+      return true;
+    },
+  });
+  await page.route('**/storage/test-reading.pdf', (route) => {
+    pdfRequests++;
+    return route.fulfill({ contentType: 'application/pdf', body: createPdf() });
+  });
+  await page.goto('/training/pdf-check/sections/introduction');
+  await expect(page.getByRole('heading', { name: 'Introduction' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open Reading PDF' })).toBeVisible();
+  expect(pdfRequests).toBe(0);
+  await page.getByRole('textbox', { name: 'Search documents' }).fill('no match');
+  await expect(page.getByRole('button', { name: 'Open Reading PDF' })).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Search documents' }).fill('reading');
+  await expectRenderedPage(page, 1);
+  expect(pdfRequests).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Close PDF reader' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('missing or restricted section does not reveal PDFs', async ({ page }) => {
+  await mockPortal(page, {
+    user: learner,
+    resolveApi: async ({ route, path }) => {
+      if (path === '/api/training/courses/pdf-check') {
+        await route.fulfill({ json: { course: { ...course, sections: [] } } });
+        return true;
+      }
+      return false;
+    },
+  });
+  await page.goto('/training/pdf-check/sections/hidden');
+  await expect(page.getByText('This section is unavailable for your selected role or has been unpublished.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open Reading PDF' })).toHaveCount(0);
 });

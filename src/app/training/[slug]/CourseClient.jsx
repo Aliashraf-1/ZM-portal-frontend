@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, CheckCircle2, Clock3, Image as ImageIcon, LockKeyhole, Maximize2, PlayCircle, ShieldCheck, X } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Clock3, FileText, Image as ImageIcon, LockKeyhole, Maximize2, PlayCircle, ShieldCheck, X } from "lucide-react";
 import { VideoPlayer } from "vidflowx";
 import "vidflowx/styles.css";
 import AuthGuard from "@/components/AuthGuard";
-import PdfViewer from "@/components/PdfViewer";
+import DocumentReaderCard from "@/components/DocumentReaderCard";
 import { getCurrentUser } from "@/lib/auth";
 import { getTrainingCourse, getTrainingTest, getTrainingTestById, submitTrainingTest, submitTrainingTestById } from "@/lib/content";
 import { answerMap, applyTrainingHeartbeat, needsTrainingRefresh, normalizeCourse, normalizeTest } from "@/lib/training-state.mjs";
@@ -211,9 +211,7 @@ function VideoResource({ resource, isAdmin = false }) {
   );
 }
 
-function PdfResource({ resource, isAdmin = false, onReadyChange }) {
-  return <PdfViewer resource={resource} isAdmin={isAdmin} onReadyChange={onReadyChange} />;
-}
+function PdfResource(props) { return <DocumentReaderCard {...props} />; }
 
 function ImageResource({ resource }) {
   const [open, setOpen] = useState(false);
@@ -699,7 +697,24 @@ function CourseView({ slug }) {
         </section>
       )}
 
-      {sections.length > 0 && <section className="mt-8 space-y-4" aria-label="Training sections">{sections.map((section) => <article key={section.id || section.slug} className="space-y-4"><SectionContent section={section} />{section.resources?.length > 0 && <ResourceSequence resources={section.resources} course={course} isAdmin={isAdmin} onReadyChange={onResourceReady} onTestCompleted={onTestCompleted} />}</article>)}</section>}
+      {sections.length > 0 && <section className="mt-8 space-y-3" aria-label="Training sections">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700 dark:text-blue-300">Learning library</p><h2 className="mt-1 text-2xl font-extrabold text-slate-950 dark:text-slate-100">Explore by section</h2></div><span className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-500 dark:border-slate-700 dark:text-slate-300">{sections.length} sections</span></div>
+        {sections.map((section) => {
+          const pdfCount = (section.resources || []).filter((resource) => resource.type === "pdf").length;
+          return <details key={section.id || section.slug} className="zd-section-card group overflow-hidden rounded-2xl border" open={sections.length === 1 ? true : undefined}>
+            <summary className="flex cursor-pointer list-none items-center gap-4 p-4 transition hover:bg-blue-50/50 dark:hover:bg-slate-800/70 sm:p-5">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-300"><FileText size={22} /></div>
+              <div className="min-w-0 flex-1"><h3 className="text-base font-bold text-slate-950 dark:text-white">{section.title}</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{section.resources?.length || 0} learning materials · {pdfCount} PDF documents</p></div>
+              <span className="text-sm font-semibold text-blue-700 dark:text-blue-300 group-open:hidden">Browse</span><span className="hidden text-sm font-semibold text-blue-700 dark:text-blue-300 group-open:inline">Close</span>
+            </summary>
+            {pdfCount > 0 && <div className="border-t border-slate-100 px-4 py-2 dark:border-slate-800"><Link href={`/training/${encodeURIComponent(course.slug)}/sections/${encodeURIComponent(section.slug)}`} className="inline-flex min-h-10 items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-slate-800"><FileText size={16} /> Browse {pdfCount} PDF {pdfCount === 1 ? "document" : "documents"} in this section <span aria-hidden="true">→</span></Link></div>}
+            <div className="space-y-4 border-t border-slate-200 p-4 dark:border-slate-700 sm:p-5">
+              <SectionContent section={section} />
+              {section.resources?.length > 0 && <ResourceSequence resources={section.resources} course={course} isAdmin={isAdmin} onReadyChange={onResourceReady} onTestCompleted={onTestCompleted} />}
+            </div>
+          </details>;
+        })}
+      </section>}
       {!sections.length && course.overview && <section className="mt-8"><SectionContent section={{ title: "Module overview", content: course.overview, sectionType: "paragraph" }} /></section>}
       {moduleResources.length > 0 && <section className="mt-8"><div className="mb-4"><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Ordered learning materials</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">{course.title} resources</h2></div><ResourceSequence resources={moduleResources} course={course} isAdmin={isAdmin} onReadyChange={onResourceReady} onTestCompleted={onTestCompleted} /></section>}
 
