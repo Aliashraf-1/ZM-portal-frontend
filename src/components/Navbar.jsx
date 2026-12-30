@@ -10,6 +10,7 @@ import { useTheme } from "@/lib/theme";
 const navLinks = [
   { name: "Home", href: "/" },
   { name: "Training", href: "/training" },
+  { name: "My progress", href: "/history" },
   { name: "Apply", href: "/apply" },
 ];
 
@@ -73,8 +74,8 @@ export default function Navbar() {
     <header className="sticky top-0 z-50 border-b border-slate-200/70 bg-white/75 shadow-sm shadow-slate-900/5 backdrop-blur-xl dark:border-slate-700/60 dark:bg-slate-900/70">
       <nav className="mx-auto flex min-h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8" aria-label="Main navigation">
         <Link href="/" className="flex shrink-0 items-center gap-2.5" onClick={() => setIsOpen(false)}>
-          <img src="/logo.jpg" alt="Zameen Dost logo" className="h-10 w-auto max-w-[140px] object-contain" />
-          <span className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-slate-100">Zameen <span className="text-blue-700 dark:text-blue-400">Dost</span></span>
+          <img src="/zd-logo-header.webp" alt="Zameen Dost Group of Companies" className="h-12 w-auto max-w-[54px] rounded-lg bg-white object-contain p-0.5 shadow-sm" width="54" height="60" />
+          <span className="hidden text-lg font-extrabold tracking-tight text-slate-900 dark:text-slate-100 sm:inline">Zameen <span className="text-blue-700 dark:text-blue-400">Dost</span></span>
         </Link>
 
         <div className="hidden items-center gap-1 md:flex">
