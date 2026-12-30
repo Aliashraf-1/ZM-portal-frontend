@@ -6,7 +6,7 @@ import { ArrowLeft, CheckCircle2, Clock3, FileText, Image as ImageIcon, LockKeyh
 import AuthGuard from "@/components/AuthGuard";
 import DocumentReaderCard from "@/components/DocumentReaderCard";
 import { getCurrentUser } from "@/lib/auth";
-import { getTrainingCourse, getTrainingTest, getTrainingTestById, submitTrainingTest, submitTrainingTestById } from "@/lib/content";
+import { getTrainingCourse, getTrainingTest, getTrainingTestById, submitTrainingTest, submitTrainingTestById, createSubmissionReference, getTrainingSubmission } from "@/lib/content";
 import { answerMap, applyTrainingHeartbeat, needsTrainingRefresh, normalizeCourse, normalizeTest } from "@/lib/training-state.mjs";
 import { recordTime, getVideoPlayback, saveVideoPosition } from "@/lib/progress";
 import { samplePlayback, mergePlaybackIntervals } from "@/lib/video-playback.mjs";
@@ -263,9 +263,19 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
   const [loadError, setLoadError] = useState(false);
   const [reload, setReload] = useState(0);
   const submitting = useRef(false);
+  const [pending, setPending] = useState(null);
+  const attemptEpoch = useRef(0);
+  const ownerKey = () => { const user = getCurrentUser(); return JSON.stringify([user?.id, user?.role, user?.selectedRoleId]); };
+  const owner = ownerKey();
+  const storageKey = "zd-assessment:" + encodeURIComponent(owner) + ":" + courseSlug + ":" + (test?.id || "module");
+  const signature = (value) => JSON.stringify((value?.questions || []).map((question) => [question.id, question.question, question.questionType, question.options]));
+  const readDraft = () => { try { return JSON.parse(window.sessionStorage.getItem(storageKey) || "null"); } catch { return null; } };
+  const writeDraft = (value) => { try { if (value) window.sessionStorage.setItem(storageKey, JSON.stringify(value)); else window.sessionStorage.removeItem(storageKey); } catch {} };
 
   useEffect(() => {
     let active = true;
+    attemptEpoch.current += 1;
+    setPending(null);
     const initial = normalizeTest(test);
     setCurrentTest(initial);
     setAnswers({});
@@ -280,21 +290,38 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
     setLoading(true);
     const request = initial.id ? getTrainingTestById(initial.id) : getTrainingTest(courseSlug);
     request.then((data) => {
-      if (!active) return;
+      if (!active || ownerKey() !== owner) return;
       const loaded = normalizeTest(data);
       if (!loaded) throw new Error("The test could not be loaded. Please reload it.");
       setCurrentTest(loaded);
       setLockedAnswers(loaded.lockedAnswers);
-      setAnswers({ ...loaded.lockedAnswers });
-      setResult(loaded.lastResult || null);
+      const draft = readDraft();
+      const latest = loaded.lastResult || null;
+      if (draft?.reference && latest?.submissionId === draft.reference) {
+        writeDraft(null);
+        setAnswers({ ...loaded.lockedAnswers });
+        setResult(latest);
+      } else if (draft?.reference && /^[0-9a-f-]{36}$/i.test(draft.reference)) {
+        // A possibly committed attempt must be reconciled before a new one starts.
+        setPending(draft);
+        setAnswers({ ...answerMap(draft.answers), ...loaded.lockedAnswers });
+        setResult(null);
+      } else if (draft?.signature === signature(loaded) && Number(draft.baseAttempt || 0) === Number(loaded.attemptsUsed || 0)) {
+        setAnswers({ ...answerMap(draft.answers), ...loaded.lockedAnswers });
+        setResult(null);
+      } else {
+        writeDraft(null);
+        setAnswers({ ...loaded.lockedAnswers });
+        setResult(latest);
+      }
     }).catch((requestError) => {
       if (!active) return;
       setError(requestError.message || "Could not load your test and saved answers.");
       setLoadError(true);
     }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+    return () => { active = false; attemptEpoch.current += 1; };
     // Counters refreshed by the page heartbeat must not reset an in-progress answer form.
-  }, [test?.id, test?.isAvailable, courseSlug, reload]);
+  }, [test?.id, test?.isAvailable, courseSlug, reload, owner]);
 
   const questions = currentTest?.questions || [];
   const locked = (id) => Object.prototype.hasOwnProperty.call(lockedAnswers, String(id));
@@ -302,49 +329,93 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
   const attemptsRemain = currentTest?.attemptsRemaining == null || currentTest.attemptsRemaining > 0;
   const canSubmit = !loading && !loadError && currentTest?.isAvailable !== false
     && currentTest?.canSubmit !== false && !currentTest?.configurationError && questions.length > 0 && attemptsRemain;
-  const canRetry = canSubmit && !allLocked;
+  const canRetry = canSubmit && !allLocked && !pending;
+
+  useEffect(() => {
+    if (loading || loadError || result || pending || !currentTest || currentTest.isAvailable === false) return;
+    if (Object.keys(answers).length) writeDraft({ signature: signature(currentTest), baseAttempt: currentTest.attemptsUsed || 0, answers });
+  }, [answers, loading, loadError, result, pending, currentTest]);
+
+  function acceptResult(saved) {
+    if (!saved || typeof saved.passed !== "boolean") throw new Error("The result could not be confirmed.");
+    writeDraft(null);
+    setPending(null);
+    const frozen = answerMap(saved.lockedAnswers);
+    setLockedAnswers(frozen);
+    setCurrentTest((current) => ({ ...current, attemptsUsed: saved.attemptsUsed, attemptsRemaining: saved.attemptsRemaining,
+      canSubmit: saved.attemptsRemaining == null || saved.attemptsRemaining > 0 }));
+    setResult(saved);
+    setError("");
+    onCompleted?.(saved);
+  }
+
+  async function checkSavedAttempt() {
+    if (!pending || submitting.current) return;
+    submitting.current = true; setBusy(true);
+    const epoch = attemptEpoch.current;
+    try {
+      const saved = await getTrainingSubmission(currentTest.id, pending.reference);
+      if (ownerKey() !== owner || attemptEpoch.current !== epoch) return;
+      if (saved) acceptResult(saved);
+      else setError("No saved result is visible yet. Check again or deliberately resend the same submission reference and answers.");
+    } catch (cause) {
+      if (ownerKey() === owner && attemptEpoch.current === epoch) setError(cause.message || "The saved result could not be checked.");
+    } finally { submitting.current = false; if (attemptEpoch.current === epoch) setBusy(false); }
+  }
 
   async function submit(event) {
     event.preventDefault();
     if (submitting.current || !canSubmit) return;
-    if (questions.some((question) => !String(answers[question.id] ?? "").trim())) {
+    if (pending && pending.signature !== signature(currentTest)) {
+      setError("The test configuration changed. Check the existing submission reference; do not resend different answers.");
+      return;
+    }
+    const submitted = pending ? pending.answers : answers;
+    if (questions.some((question) => !String(submitted[question.id] ?? "").trim())) {
       setError("Answer every question before submitting the test.");
       return;
     }
+    if (!window.confirm(pending ? "Resend this exact submission reference and answers?" : "Submit these answers for final grading?")) return;
+    const reference = pending?.reference || createSubmissionReference();
+    const draft = { reference, answers: { ...submitted }, signature: signature(currentTest), baseAttempt: currentTest.attemptsUsed || 0 };
     submitting.current = true;
     setBusy(true);
+    setPending(draft);
+    writeDraft(draft);
     setError("");
+    const epoch = attemptEpoch.current;
+    const current = () => attemptEpoch.current === epoch && ownerKey() === owner;
     try {
       const response = currentTest.id
-        ? await submitTrainingTestById(currentTest.id, answers)
-        : await submitTrainingTest(courseSlug, answers);
-      const saved = response?.result;
-      if (!saved || typeof saved !== "object" || typeof saved.passed !== "boolean") {
-        throw new Error("The result could not be displayed. Reload this test to check whether your attempt was saved.");
+        ? await submitTrainingTestById(currentTest.id, submitted, reference)
+        : await submitTrainingTest(courseSlug, submitted, reference);
+      if (current()) acceptResult(response?.result);
+    } catch (cause) {
+      if (!current()) return;
+      // Never send another POST automatically. Reconcile the exact UUID instead.
+      if (currentTest.id && (!cause.status || cause.status >= 500 || [408, 409].includes(cause.status))) {
+        try {
+          const saved = await getTrainingSubmission(currentTest.id, reference);
+          if (current() && saved) { acceptResult(saved); return; }
+        } catch { /* retain the original reference and answers */ }
       }
-      const frozen = answerMap(saved.lockedAnswers);
-      setLockedAnswers(frozen);
-      setCurrentTest((current) => ({
-        ...current,
-        attemptsUsed: saved.attemptsUsed,
-        attemptsRemaining: saved.attemptsRemaining,
-        canSubmit: saved.attemptsRemaining == null || saved.attemptsRemaining > 0,
-      }));
-      setResult(saved);
-      onCompleted?.(saved);
-    } catch (requestError) {
-      setError(requestError.message || "Could not submit the test. Your selected answers are still here.");
+      if (!current()) return;
+      if (cause.status === 422) {
+        setPending(null);
+        writeDraft({ signature: signature(currentTest), baseAttempt: currentTest.attemptsUsed || 0, answers: submitted });
+      }
+      setError(cause.message || "Could not confirm the test submission. Your selected answers are still here.");
     } finally {
       submitting.current = false;
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   }
 
   function reset() {
-    // Keep every frozen value selected; an empty reset leaves disabled questions unanswered.
     setAnswers({ ...lockedAnswers });
     setResult(null);
     setError("");
+    writeDraft({ signature: signature(currentTest), baseAttempt: currentTest.attemptsUsed || 0, answers: { ...lockedAnswers } });
   }
 
   if (!currentTest) return null;
@@ -367,6 +438,7 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
       {unavailable && <p className="mt-4 rounded-xl bg-slate-50 p-4 text-sm text-slate-600"><LockKeyhole size={16} className="mr-2 inline" /> Complete the required training available to you to open this test.</p>}
       {loading && <p className="mt-4 text-sm text-slate-500" role="status">Loading your test and saved answers...</p>}
       {(error || currentTest.configurationError) && <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">{error || currentTest.configurationError}{loadError && <button type="button" onClick={() => setReload((value) => value + 1)} className="ml-3 font-bold underline">Reload test</button>}</div>}
+      {pending && <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200"><p className="font-bold">Submission confirmation pending</p><p className="mt-1 break-all text-xs">{pending.reference}</p><p className="mt-2">Check the saved attempt before starting another. Your original answers and reference are retained in this tab.</p><button type="button" disabled={busy} onClick={checkSavedAttempt} className="mt-3 min-h-11 rounded-xl border border-amber-300 px-4 font-bold">Check saved attempt</button></div>}
       {!loading && !attemptsRemain && <p className="mt-3 text-sm font-semibold text-slate-600">You have used all the attempts allowed for this test. Your saved result remains available below.</p>}
       {!loading && result && (
         <div className={`mt-4 rounded-2xl border p-4 ${result.passed ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`} role="status">
@@ -375,6 +447,7 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
             <span className="rounded-full bg-white/80 px-3 py-1.5 text-sm font-extrabold text-slate-800">Score {result.score}%</span>
             <span className="text-xs font-semibold text-slate-600">{result.earnedPoints} / {result.totalPoints} points · Required {result.passPercentage}%</span>
           </div>
+          <div className="mt-3 flex flex-wrap gap-2 text-xs font-semibold text-slate-600"><span>Attempt {result.attemptNumber ?? "—"}</span>{result.submittedAt && <span>· {new Date(result.submittedAt).toLocaleString()}</span>}{result.attemptsRemaining != null && <span>· {result.attemptsRemaining} attempts remaining</span>}</div>
           <ul className="mt-4 space-y-3">{review.map((item, index) => (
             <li key={`${item.id}-${index}`} className="rounded-xl bg-white/75 p-3 text-sm">
               <p className="font-bold text-slate-800">{typeof item.question === "string" ? item.question : "Question"}</p>
@@ -383,7 +456,7 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
               {typeof item.correctAnswer === "string" && <p className="mt-1 text-slate-700">Correct answer: {item.correctAnswer}</p>}
             </li>
           ))}</ul>
-          {result.reviewUnavailable && <p className="mt-3 text-sm text-slate-600">The score was saved, but detailed review is unavailable for this older attempt.</p>}
+          {result.reviewUnavailable && <p className="mt-3 text-sm text-slate-600">The score was saved, but detailed question review is unavailable or disabled.</p>}
           {result.passed && <p className="mt-3 text-sm font-semibold text-emerald-800">{currentTest.placementType === "module" ? (result.courseCompleted ? "Your module is complete." : "Test passed. Complete the module's required learning time to finish it.") : "Test passed."}</p>}
           {!result.passed && canRetry && <button type="button" onClick={reset} className="mt-3 min-h-11 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white">Retry test</button>}
           {!result.passed && allLocked && <p className="mt-3 text-sm font-semibold text-amber-900">Your submitted answers are locked. Contact an administrator if this attempt needs review.</p>}
@@ -393,7 +466,7 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
         <form onSubmit={submit} className="mt-4 space-y-3">
           {questions.map((question, index) => {
             const frozen = locked(question.id);
-            const disabled = frozen || busy || !canSubmit;
+            const disabled = frozen || busy || !canSubmit || Boolean(pending);
             return (
               <fieldset key={question.id} disabled={disabled} className={`rounded-2xl border p-4 ${frozen ? "border-amber-200 bg-amber-50/40" : "border-slate-200 bg-slate-50/70"}`}>
                 <legend className="sr-only">Question {index + 1}</legend>
@@ -408,7 +481,7 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
               </fieldset>
             );
           })}
-          <button type="submit" disabled={busy || !canSubmit} className="min-h-12 w-full rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-900/10 disabled:opacity-60 sm:w-auto">{busy ? "Checking answers..." : "Submit test"}</button>
+          <button type="submit" disabled={busy || !canSubmit} className="min-h-12 w-full rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-900/10 disabled:opacity-60 sm:w-auto">{busy ? "Checking answers..." : pending ? "Resend same submission" : "Submit test"}</button>
         </form>
       )}
     </section>
