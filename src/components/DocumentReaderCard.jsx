@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FileText, Maximize2, X } from "lucide-react";
 import PdfViewer from "@/components/PdfViewer";
 
 export default function DocumentReaderCard({ resource, isAdmin = false, onReadyChange }) {
   const [open, setOpen] = useState(false);
+  const openerRef = useRef(null);
   const required = Math.max(0, Number(resource.requiredMinutes || 0) * 60);
   const recorded = Math.max(0, Number(resource.progressSeconds || 0));
   const percent = required > 0 ? Math.min(100, Math.round(recorded / required * 100)) : null;
@@ -13,13 +14,16 @@ export default function DocumentReaderCard({ resource, isAdmin = false, onReadyC
   const close = useCallback(() => {
     setOpen(false);
     onReadyChange?.(resource.id, false);
+    window.requestAnimationFrame(() => openerRef.current?.focus());
   }, [onReadyChange, resource.id]);
 
   useEffect(() => {
     if (!open) return undefined;
     const onKeyDown = (event) => { if (event.key === "Escape") close(); };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => { window.removeEventListener("keydown", onKeyDown); document.body.style.overflow = previousOverflow; };
   }, [open, close]);
 
   return (
@@ -32,7 +36,7 @@ export default function DocumentReaderCard({ resource, isAdmin = false, onReadyC
             <h3 className="mt-1 break-words text-base font-bold text-slate-900 dark:text-slate-100">{resource.title}</h3>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{required > 0 ? `${Math.round(required / 60)} min required reading` : "Reference material"} · {recorded > 0 ? `${Math.floor(recorded / 60)} min recorded` : "Not yet started"}</p>
           </div>
-          <button type="button" onClick={() => setOpen(true)}
+          <button ref={openerRef} type="button" onClick={() => setOpen(true)}
             aria-label={`Open ${resource.title}`}
             className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl bg-blue-800 px-3 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400">
             <Maximize2 size={16} /> <span className="hidden sm:inline">Read PDF</span><span className="sm:hidden">Read</span>
