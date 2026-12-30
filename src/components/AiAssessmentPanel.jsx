@@ -25,6 +25,10 @@ export default function AiAssessmentPanel({ module, sections, resources, onDraft
   const [pausing,setPausing] = useState(false);
   const [error,setError] = useState("");
   const [status,setStatus] = useState("");
+  const [extraCount,setExtraCount] = useState(5);
+  const [extraType,setExtraType] = useState("multiple_choice");
+  const [extraMarks,setExtraMarks] = useState(1);
+  const extension = useRef(null);
   const [settings,setSettings] = useState({
     title: module.title + " — AI assessment", description:"", count:25, format:"multiple_choice",
     distribution:Object.fromEntries(AI_TYPES.map(([id])=>[id,id==="multiple_choice"?25:0])),
@@ -141,6 +145,26 @@ export default function AiAssessmentPanel({ module, sections, resources, onDraft
     }catch(cause){if(validSession(token,epoch))setError(cause.payload?.job?.message||cause.message);}
     finally{if(validSession(token,epoch))setBusy(false);}
   }
+  async function extendDraft(){
+    if(!job||busy||pausing)return;
+    const count=Number(extraCount),points=Number(extraMarks);
+    if(!Number.isInteger(count)||count<1||!Number.isInteger(points)||points<1||points>100){setError("Enter valid additional question count and marks.");return;}
+    const token=getApiToken(),epoch=++run.current;
+    const payload={count,distribution:{[extraType]:count},points_per_question:points};
+    const signature=JSON.stringify([job.id,payload]);
+    if(extension.current&&extension.current.signature!==signature){setError("Check the previous additional-generation request before changing its settings.");return;}
+    const reference=extension.current?.id||createSubmissionReference();
+    extension.current={id:reference,signature};
+    setBusy(true);setError("");setStatus("");
+    try{
+      const response=await apiRequest("admin/ai-jobs/"+job.id+"/extend",{method:"POST",auth:token,body:{...payload,extension_id:reference}});
+      if(!validSession(token,epoch))return;
+      extension.current=null;
+      record(response.job);
+      await process(response.job,token,epoch);
+    }catch(cause){if(validSession(token,epoch)){if([400,401,403,404,422].includes(cause.status))extension.current=null;setError(cause.payload?.job?.message||cause.message);}}
+    finally{if(validSession(token,epoch))setBusy(false);}
+  }
   async function pause(){
     if(!job||pausing)return;
     const token=getApiToken(),epoch=++run.current;
@@ -203,6 +227,7 @@ export default function AiAssessmentPanel({ module, sections, resources, onDraft
       <p className="mt-2 text-sm">{job.generated} / {job.requested} questions validated and saved</p><progress className="mt-2 h-3 w-full accent-blue-700" value={job.generated} max={job.requested||1}/>
       <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Provider calls reserved: {job.calls}/{job.max_calls} · Reported tokens: {job.input_tokens} input + {job.output_tokens} output · {job.unknown_usage_calls} calls with unknown usage</p>
       {job.message&&<p className="mt-3 text-sm">{job.message}</p>}
+      {job.status==="complete"&&job.draft?.is_published===false&&<div className="mt-4 grid gap-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-3 dark:border-slate-700"><p className="font-bold sm:col-span-3">Generate additional questions</p><Field label="Additional count"><input className={inputClass} type="number" min="1" max={Math.max(1,max-job.generated)} value={extraCount} onChange={(e)=>setExtraCount(e.target.value)}/></Field><Field label="Additional format"><select className={inputClass} value={extraType} onChange={(e)=>setExtraType(e.target.value)}>{AI_TYPES.map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></Field><Field label="Marks per additional question"><input className={inputClass} type="number" min="1" max="100" value={extraMarks} onChange={(e)=>setExtraMarks(e.target.value)}/></Field><button type="button" className={primary+" sm:col-span-3"} disabled={busy||pausing||job.generated>=max} onClick={extendDraft}>Generate additional questions</button><p className="text-xs text-slate-500 sm:col-span-3">Uses the original source material and generation settings. Existing draft questions are preserved.</p></div>}
       <div className="mt-4 flex flex-wrap gap-2">{job.status!=="complete"&&<><button type="button" disabled={busy||pausing} className={primary} onClick={()=>loadJob(job.id,true)}>Resume generation</button><button type="button" disabled={pausing} className={secondary} onClick={pause}>Pause generation</button></>}<button type="button" className={secondary} disabled={busy||pausing} onClick={()=>loadJob(job.id)}>Check saved job</button>{job.test_id&&<button type="button" className={secondary} disabled={busy||pausing} onClick={onReview}>Review saved draft</button>}</div>
     </section>}
     <section className={card}><h3 className="font-bold">Recent generation jobs</h3><p className="mt-1 text-xs text-slate-500">Reopen a job after refreshing this page. Only your own generation jobs appear here.</p><div className="mt-3 space-y-2">{jobs.length?jobs.map((item)=><button type="button" key={item.id} disabled={busy||pausing} onClick={()=>loadJob(item.id)} className={secondary+" flex w-full flex-wrap justify-between gap-2 text-left"}><span className="min-w-0 break-words">{item.title}</span><span>{item.generated}/{item.requested} · {item.status}</span></button>):<p className="text-sm text-slate-500">No saved jobs yet.</p>}</div></section>
