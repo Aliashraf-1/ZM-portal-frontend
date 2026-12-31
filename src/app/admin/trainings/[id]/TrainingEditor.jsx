@@ -553,8 +553,8 @@ export default function TrainingEditor({ identifier, assessmentOnly = false, ini
       if (payload.is_published && (editing.questions || []).some(isUnsavedQuestion)) {
         throw new Error("Save or remove each imported question before publishing this test.");
       }
-      payload.duration_minutes = editing.duration_minutes ? Number(editing.duration_minutes) : null;
-      payload.max_attempts = editing.max_attempts ? Number(editing.max_attempts) : null;
+      if (Object.hasOwn(editing, "duration_minutes")) payload.duration_minutes = editing.duration_minutes ? Number(editing.duration_minutes) : null;
+      if (Object.hasOwn(editing, "max_attempts")) payload.max_attempts = editing.max_attempts ? Number(editing.max_attempts) : null;
       if (editing.answer_lock_mode) payload.answer_lock_mode = editing.answer_lock_mode;
       if (editing.placement_type) payload.placement_type = editing.placement_type;
       if (editing.placement_type === "section") payload.section_id = editing.section_id ? Number(editing.section_id) : null;
