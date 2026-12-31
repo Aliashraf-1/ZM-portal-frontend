@@ -267,7 +267,7 @@ export default function AdminUsersPage() {
 
   return (
     <div>
-      <div className="mb-6"><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Accounts</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">Users</h2><p className="mt-2 text-sm text-slate-500">Detailed training overview for each user. Click a user to see time spent, modules completed, and visit frequency.</p></div>
+      <div id="results" className="mb-6 scroll-mt-20"><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Accounts</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">Users</h2><p className="mt-2 text-sm text-slate-500">Detailed training overview for each user. Click a user to see time spent, modules completed, and visit frequency.</p></div>
       {error && <div className="mb-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">{error}</div>}
       {loading ? <div className="rounded-2xl bg-white/70 p-10 text-center text-sm text-slate-500">Loading users…</div> : users.length ? <div className="overflow-hidden rounded-3xl border border-white/80 bg-white/80 shadow-lg shadow-blue-950/5">
         <div className="hidden grid-cols-[1.2fr_1.5fr_0.7fr_1fr_1fr_1fr] gap-4 border-b border-slate-100 bg-slate-50/80 px-5 py-3 text-xs font-bold uppercase tracking-wide text-slate-500 md:grid"><span>Name</span><span>Email</span><span>Role</span><span>Joined</span><span>Time</span><span>Modules</span></div>
