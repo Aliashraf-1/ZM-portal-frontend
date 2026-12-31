@@ -295,6 +295,28 @@ async function sendVideoChunk(form, progress, token, requestId, index, total, on
   }
 }
 
+// Only skip a chunk if the authenticated server has verified the exact bytes.
+async function checkVideoChunk(chunk, index, total, requestId, token) {
+  if (!globalThis.crypto?.subtle || typeof chunk.arrayBuffer !== "function") return null;
+  assertUploadSession(token);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", await chunk.arrayBuffer());
+  const sha = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  assertUploadSession(token);
+  try {
+    const query = new URLSearchParams({ total_chunks: String(total), chunk_bytes: String(chunk.size), sha256: sha });
+    const saved = await apiRequest(`admin/uploads/${encodeURIComponent(requestId)}/chunks/${index}?${query}`, { auth: token, timeoutMs: 15000 });
+    assertUploadSession(token);
+    if (saved?.upload_id !== requestId || saved?.chunk_index !== index || typeof saved?.stored !== "boolean") return null;
+    return saved.stored;
+  } catch (error) {
+    assertUploadSession(token);
+    if ([401, 403, 409].includes(error.status)) throw error;
+    // Older API releases or a transient read failure can still accept the
+    // exact same chunk through the existing hash-checked upload endpoint.
+    return null;
+  }
+}
+
 function makeUploadId() {
   if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
   return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (character) => {
@@ -335,6 +357,7 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
   const details = { type, title: title || file.name.replace(/\.[^.]+$/, ""), section_id: sectionId || "", duration_minutes: durationMinutes || "", required_minutes: requiredMinutes ?? "" };
   onReference(requestId);
   let finalRequestStarted = false;
+  let videoChunkSession = false;
   try {
     // A previous final response may have been lost after committing the video.
     // Read the existing receipt before resending any bytes on an explicit resume.
@@ -350,7 +373,7 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
       }
     }
     let response;
-    if (file.size <= 8 * 1024 * 1024) {
+    if (file.size <= (isVideo ? 5 : 8) * 1024 * 1024) {
       onStatus({ phase: "uploading" });
       const form = new FormData();
       Object.entries(details).forEach(([key, value]) => { if (value !== "") form.append(key, String(value)); });
@@ -362,9 +385,20 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
     } else {
       const chunkSize = 5 * 1024 * 1024;
       const totalChunks = Math.ceil(file.size / chunkSize);
+      videoChunkSession = isVideo;
+      let checkExisting = isVideo && Boolean(uploadId);
       for (let index = 0; index < totalChunks; index += 1) {
         const start = index * chunkSize;
         const chunk = file.slice(start, Math.min(file.size, start + chunkSize), file.type || "application/octet-stream");
+        if (checkExisting) {
+          onStatus({ phase: "checkingChunk", chunk: index + 1, total: totalChunks });
+          const checkpoint = await checkVideoChunk(chunk, index, totalChunks, requestId, token);
+          if (checkpoint === true) {
+            onProgress(Math.min(99, Math.round(((start + chunk.size) / file.size) * 100)));
+            continue;
+          }
+          if (checkpoint === null) checkExisting = false;
+        }
         const form = new FormData();
         form.append("upload_id", requestId);
         form.append("chunk_index", String(index));
@@ -432,7 +466,7 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
       }
     }
     if (uncertain || !sameSession) error.uploadOutcome = "uncertain";
-    else if (!finalRequestStarted && (error.uploadOutcome !== "rejected" || error.status >= 500 || isVideo && Boolean(uploadId))) error.uploadOutcome = "incomplete";
+    else if (!finalRequestStarted && (error.uploadOutcome !== "rejected" || error.status >= 500 || videoChunkSession || isVideo && Boolean(uploadId))) error.uploadOutcome = "incomplete";
     else if (error.status === 409) error.uploadOutcome = "uncertain";
     else error.uploadOutcome = "rejected";
     throw error;
