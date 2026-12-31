@@ -8,11 +8,12 @@ const source = await readFile(new URL('../src/lib/content.js', import.meta.url),
 const { code } = await transform(source, { format: 'cjs', target: 'es2022', sourcefile: 'content-under-test.js' });
 afterEach(() => { globalThis.XMLHttpRequest = originalXHR; });
 
-function setup({ respond, complete, receipt } = {}) {
+function setup({ respond, complete, receipt, checkpoint } = {}) {
   let token = 'upload-owner-token';
   const requests = [];
   const completions = [];
   const receipts = [];
+  const checkpoints = [];
   class FakeXHR {
     upload = {};
     headers = {};
@@ -39,6 +40,11 @@ function setup({ respond, complete, receipt } = {}) {
         if (receipt) return receipt(path, options);
         throw Object.assign(new Error('Receipt missing'), { status: 404 });
       }
+      if (path.includes('/chunks/')) {
+        checkpoints.push({ path, options });
+        if (checkpoint) return checkpoint(path, options);
+        throw Object.assign(new Error('Checkpoint unavailable'), { status: 404 });
+      }
       completions.push({ path, options });
       return complete ? complete(path, options) : { resource: { id: 91, title: 'Uploaded document' } };
     },
@@ -47,7 +53,7 @@ function setup({ respond, complete, receipt } = {}) {
   new Function('require', 'module', 'exports', code + '\n//# sourceURL=content-under-test.js')(
     (name) => { assert.equal(name, '@/lib/api'); return api; }, compiledModule, compiledModule.exports,
   );
-  return { ...compiledModule.exports, requests, completions, receipts, changeSession: () => { token = 'different-user-token'; } };
+  return { ...compiledModule.exports, requests, completions, receipts, checkpoints, changeSession: () => { token = 'different-user-token'; } };
 }
 
 function file(size = 200) {
@@ -166,4 +172,92 @@ test('a timed-out chunk completion is reconciled without retransmitting chunks',
   assert.equal(client.completions.length, 1);
   assert.equal(client.receipts.length, 1);
   assert.equal(client.completions[0].options.body.required_minutes, 0);
+});
+
+function videoFile(size = 6 * 1024 * 1024) {
+  return new File([new Uint8Array(size)], 'training-video.mp4', { type: 'video/mp4' });
+}
+
+function acknowledge(xhr) {
+  xhr.finish(200, { stored: true, upload_id: xhr.body.get('upload_id'), chunk_index: Number(xhr.body.get('chunk_index')) });
+}
+
+test('a large video retries only the interrupted chunk with the same reference and exact bytes', async () => {
+  const phases = [];
+  const progress = [];
+  const client = setup({ respond: (xhr, count) => count === 1 ? xhr.finish(502, '<html>Transient proxy failure</html>') : acknowledge(xhr) });
+  const result = await client.uploadTrainingResource({ moduleId: 7, file: videoFile(), type: 'video', durationMinutes: 2, onStatus: status => phases.push(status.phase), onProgress: value => progress.push(value) });
+  assert.equal(result.id, 91);
+  assert.equal(client.requests.length, 3);
+  assert.deepEqual(client.requests.map(xhr => xhr.body.get('chunk_index')), ['0','0','1']);
+  assert.equal(new Set(client.requests.map(xhr => xhr.body.get('upload_id'))).size, 1);
+  assert.equal(client.requests[0].body, client.requests[1].body);
+  assert.equal(client.requests[0].body.get('chunk_bytes'), String(5 * 1024 * 1024));
+  assert.equal(client.completions.length, 1);
+  assert.equal(client.completions[0].options.body.file_size, 6 * 1024 * 1024);
+  assert.equal(client.completions[0].options.body.duration_minutes, 2);
+  assert.ok(phases.includes('retrying') && phases.includes('finalizing'));
+  assert.deepEqual(progress, [99,100]);
+});
+
+test('a video resume checks the completed receipt before sending any bytes', async () => {
+  const client = setup({ respond: () => assert.fail('Completed video must not be uploaded again'), receipt: () => ({ resource: { id: 98, module_id: 7, type: 'video' } }) });
+  const result = await client.uploadTrainingResource({ moduleId: 7, file: videoFile(), type: 'video', durationMinutes: 2, uploadId: '36a3b169-3953-443d-829f-9f42b389cf3c' });
+  assert.equal(result.id, 98);
+  assert.equal(client.requests.length, 0);
+  assert.equal(client.completions.length, 0);
+  assert.equal(client.receipts.length, 1);
+});
+
+test('video resume skips only server-verified chunks and uploads missing bytes', async () => {
+  const reference = '36a3b169-3953-443d-829f-9f42b389cf3c';
+  const client = setup({ respond: acknowledge, checkpoint: (path, options) => {
+    const url = new URL(path, 'https://local.test');
+    const index = Number(url.pathname.split('/').pop());
+    assert.match(url.searchParams.get('sha256'), /^[a-f0-9]{64}$/);
+    assert.equal(options.auth, 'upload-owner-token');
+    return { upload_id: reference, chunk_index: index, stored: index === 0 };
+  } });
+  const result = await client.uploadTrainingResource({ moduleId: 7, file: videoFile(), type: 'video', durationMinutes: 2, uploadId: reference });
+  assert.equal(result.id, 91);
+  assert.equal(client.checkpoints.length, 2);
+  assert.equal(client.requests.length, 1);
+  assert.equal(client.requests[0].body.get('chunk_index'), '1');
+  assert.equal(client.completions.length, 1);
+});
+
+test('a mismatched resume chunk stops without overwriting it or finalizing the upload', async () => {
+  const client = setup({ respond: () => assert.fail('Conflicting chunk must not be overwritten'), checkpoint: () => { throw Object.assign(new Error('Select the original file'), { status: 409 }); } });
+  await assert.rejects(client.uploadTrainingResource({ moduleId: 7, file: videoFile(), type: 'video', durationMinutes: 2, uploadId: '36a3b169-3953-443d-829f-9f42b389cf3c' }), error => error.status === 409);
+  assert.equal(client.requests.length, 0);
+  assert.equal(client.completions.length, 0);
+});
+
+test('a rejected video chunk is not retried for a size limit or authorization failure', async () => {
+  for (const status of [413,403]) {
+    const client = setup({ respond: xhr => xhr.finish(status, { message: 'Request rejected' }) });
+    await assert.rejects(client.uploadTrainingResource({ moduleId: 7, file: videoFile(), type: 'video', durationMinutes: 1 }), error => error.status === status && error.uploadOutcome === 'incomplete');
+    assert.equal(client.requests.length, 1);
+    assert.equal(client.completions.length, 0);
+  }
+});
+
+test('a lost video finalization response is reconciled without duplicate final writes', async () => {
+  let reads = 0;
+  const client = setup({ respond: acknowledge, complete: () => { throw Object.assign(new Error('Final response lost'), { status: 0 }); }, receipt: () => {
+    if (++reads === 1) throw Object.assign(new Error('Receipt not visible yet'), { status: 404 });
+    return { resource: { id: 92, module_id: 7, type: 'video' } };
+  } });
+  const result = await client.uploadTrainingResource({ moduleId: 7, file: videoFile(), type: 'video', durationMinutes: 2 });
+  assert.equal(result.id, 92);
+  assert.equal(client.requests.length, 2);
+  assert.equal(client.completions.length, 1);
+  assert.equal(client.receipts.length, 2);
+});
+
+test('an invalid video duration or file extension is rejected before upload', async () => {
+  const client = setup({ respond: () => assert.fail('Invalid video must not be sent') });
+  await assert.rejects(client.uploadTrainingResource({ moduleId: 7, file: videoFile(200), type: 'video', durationMinutes: 0.5 }), /whole minutes/);
+  await assert.rejects(client.uploadTrainingResource({ moduleId: 7, file: file(), type: 'video', durationMinutes: 2 }), /MP4/);
+  assert.equal(client.requests.length, 0);
 });
