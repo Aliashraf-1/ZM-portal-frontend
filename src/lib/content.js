@@ -206,7 +206,7 @@ function xhrRequest(path, body, onProgress, token, requestId) {
   return new Promise((resolve, reject) => {
     assertUploadSession(token);
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", `/api/${String(path).replace(/^\/+/, "")}`);
+    xhr.open("POST", `/portal-upload?path=${encodeURIComponent(String(path).replace(/^\/+/, ""))}`);
     // Every request transfers at most 8 MB (5 MB per chunk). A stalled request
     // must release the editor's pending state; uploads are never auto-replayed.
     xhr.timeout = 120000;
@@ -252,7 +252,7 @@ function xhrRequest(path, body, onProgress, token, requestId) {
         return;
       }
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-        const error = new Error("The service returned an unexpected upload response. Check the module resources before trying again.");
+        const error = new Error("The service returned an unexpected upload response (HTTP " + xhr.status + ", " + (!xhr.responseText ? "empty response" : /^\s*</.test(xhr.responseText) ? "HTML response" : "invalid JSON") + "). Check the saved upload before resuming.");
         error.status = 502;
         error.requestId = requestId;
         error.uploadOutcome = "uncertain";
@@ -304,7 +304,7 @@ async function checkVideoChunk(chunk, index, total, requestId, token) {
   assertUploadSession(token);
   try {
     const query = new URLSearchParams({ total_chunks: String(total), chunk_bytes: String(chunk.size), sha256: sha });
-    const saved = await apiRequest(`admin/uploads/${encodeURIComponent(requestId)}/chunks/${index}?${query}`, { auth: token, timeoutMs: 15000 });
+    const saved = await apiRequest(`admin/uploads/${encodeURIComponent(requestId)}/chunks/${index}?${query}`, { auth: token, timeoutMs: 15000, uploadTransport: true });
     assertUploadSession(token);
     if (saved?.upload_id !== requestId || saved?.chunk_index !== index || typeof saved?.stored !== "boolean") return null;
     return saved.stored;
@@ -330,7 +330,7 @@ export async function getUploadReceipt(moduleId, requestId, token = getApiToken(
   try {
     const response = await apiRequest(
       'admin/training-modules/' + encodeURIComponent(moduleId) + '/uploads/' + encodeURIComponent(requestId),
-      { auth: token, timeoutMs: 15000 }
+      { auth: token, timeoutMs: 15000, uploadTransport: true }
     );
     assertUploadSession(token);
     const resource = uploadedResource(response);
@@ -421,7 +421,7 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
       if (isVideo) onProgress(99);
       finalRequestStarted = true;
       response = await apiRequest("admin/uploads/complete", {
-        method: "POST", auth: token, timeoutMs: isVideo ? 300000 : 120000,
+        method: "POST", auth: token, timeoutMs: isVideo ? 300000 : 120000, uploadTransport: true,
         headers: { "X-Request-ID": requestId },
         body: {
           upload_id: requestId, total_chunks: totalChunks, file_name: file.name,
