@@ -35,7 +35,7 @@ export default function AiAssessmentPanel({ module, sections, resources, onDraft
     title: module.title + " — AI assessment", description:"", count:25, format:"multiple_choice",
     distribution:Object.fromEntries(AI_TYPES.map(([id])=>[id,id==="multiple_choice"?25:0])),
     difficulty:"mixed", language:"English", style:"mixed", placement_type:"module", section_id:"",
-    resource_id:"", points_per_question:1, total_marks:"", pass_percentage:70, duration_minutes:"",
+    resource_id:"", points_per_question:1, total_marks:"", pass_percentage:70, duration_minutes:"", max_attempts:"",
     answer_lock_mode:"changeable", partial_credit:false, include_module_text:false, include_section_text:false,
     custom_material:"", topic:"", instructions:"", source_resource_ids:[], video_transcripts:{},
   });
@@ -117,7 +117,7 @@ export default function AiAssessmentPanel({ module, sections, resources, onDraft
     const token=getApiToken(),epoch=++run.current;
     setBusy(true);setError("");setStatus("");
     const payload={...settings,count,distribution,points_per_question:Number(settings.points_per_question),
-      total_marks:totalMarks,pass_percentage:Number(settings.pass_percentage),duration_minutes:settings.duration_minutes?Number(settings.duration_minutes):null,
+      total_marks:totalMarks,pass_percentage:Number(settings.pass_percentage),duration_minutes:settings.duration_minutes?Number(settings.duration_minutes):null,max_attempts:settings.max_attempts?Number(settings.max_attempts):null,
       section_id:settings.section_id?Number(settings.section_id):null,resource_id:settings.placement_type==="resource"?Number(settings.resource_id):null,
       video_transcripts:selected.filter((item)=>item.type==="video"&&settings.video_transcripts[item.id]?.trim()).map((item)=>({resource_id:Number(item.id),text:settings.video_transcripts[item.id]}))};
     delete payload.format;
@@ -209,7 +209,8 @@ export default function AiAssessmentPanel({ module, sections, resources, onDraft
         <Field label="Total marks (optional override)"><input className={inputClass} type="number" min={Math.max(1,count)} max={Math.min(65535,count*100)} value={settings.total_marks} placeholder={String(count*Number(settings.points_per_question))} onChange={(e)=>patch("total_marks",e.target.value)}/></Field>
         <Field label="Passing percentage"><input className={inputClass} type="number" min="1" max="100" required value={settings.pass_percentage} onChange={(e)=>patch("pass_percentage",e.target.value)}/></Field>
         <Field label="Duration (minutes, optional)"><input className={inputClass} type="number" min="1" max="240" value={settings.duration_minutes} onChange={(e)=>patch("duration_minutes",e.target.value)}/></Field>
-        <Field label="Placement"><select className={inputClass} value={settings.placement_type} onChange={(e)=>patch("placement_type",e.target.value)}><option value="module">After module</option><option value="section">After section</option><option value="resource">After resource</option><option value="final">Final assessment</option></select></Field>
+        <Field label="Attempt limit (optional)"><input className={inputClass} type="number" min="1" max="100" value={settings.max_attempts} onChange={(e)=>patch("max_attempts",e.target.value)}/></Field>
+         <Field label="Placement"><select className={inputClass} value={settings.placement_type} onChange={(e)=>patch("placement_type",e.target.value)}><option value="module">After module</option><option value="section">After section</option><option value="resource">After resource</option><option value="final">Final assessment</option></select></Field>
         <Field label="Section (optional source filter)"><select className={inputClass} value={settings.section_id} onChange={(e)=>updateSection(e.target.value)}><option value="">All module resources</option>{sections.map((item)=><option key={item.id} value={item.id}>{item.title}</option>)}</select></Field>
         {settings.placement_type==="resource"&&<Field label="Target resource"><select className={inputClass} value={settings.resource_id} onChange={(e)=>patch("resource_id",e.target.value)} required><option value="">Choose</option>{resources.filter((item)=>["pdf","video"].includes(item.type)).map((item)=><option key={item.id} value={item.id}>{item.title}</option>)}</select></Field>}
         <Field label="Answer locking"><select className={inputClass} value={settings.answer_lock_mode} onChange={(e)=>patch("answer_lock_mode",e.target.value)}><option value="changeable">Changeable</option><option value="lock">Lock first submitted answers</option></select></Field>
