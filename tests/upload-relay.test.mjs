@@ -82,11 +82,13 @@ test("relay does not follow redirects or mistake HTML 200 for a saved file", asy
 });
 
 test("valid JSON receipt not-found is different from a proxy HTML not-found", async () => {
-  const missing = await relayUpload(request(receipt),{origin,fetcher:async()=>Response.json({message:"No completed upload was found"},{status:404})});
+  const missing = await relayUpload(request(receipt),{origin,fetcher:async()=>Response.json({message:"No completed upload was found for this reference."},{status:404})});
   assert.equal(missing.status,404);
   assert.equal(missing.headers.get("x-zd-upload-transport"),"relay-v1");
   const html = await relayUpload(request(receipt),{origin,fetcher:async()=>new Response("<html>404</html>",{status:404})});
   assert.equal(html.status,502);
+  const wrongRoute = await relayUpload(request(receipt),{origin,fetcher:async()=>Response.json({message:"Not Found"},{status:404})});
+  assert.equal(wrongRoute.status,502);
   const forbidden = await relayUpload(request(receipt),{origin,fetcher:async()=>Response.json({message:"Forbidden"},{status:403})});
   assert.equal(forbidden.status,403);
 });
@@ -126,7 +128,7 @@ test("browser API helper uses the dedicated upload route and rejects a false mis
       return new Response("<html>Not found</html>",{status:404});
     };
     await assert.rejects(apiRequest(receipt,{auth:"test-only-token",uploadTransport:true}),error=>error.status===502);
-    globalThis.fetch=async()=>Response.json({message:"No completed upload was found"},{status:404,headers:{"X-ZD-Upload-Transport":"relay-v1"}});
+    globalThis.fetch=async()=>Response.json({message:"No completed upload was found for this reference."},{status:404,headers:{"X-ZD-Upload-Transport":"relay-v1"}});
     await assert.rejects(apiRequest(receipt,{auth:"test-only-token",uploadTransport:true}),error=>error.status===404);
   } finally {globalThis.fetch=previous;}
 });
