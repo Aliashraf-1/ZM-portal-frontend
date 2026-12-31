@@ -59,6 +59,7 @@ export default function Navbar({ children }) {
   const drawer = useRef(null);
   const closeTimer = useRef(null);
   const gesture = useRef(null);
+  const lastPath = useRef(pathname);
   const { isDark, toggleTheme } = useTheme();
   const id = user?.role === "admin" ? "admin-mobile-navigation" : "zd-mobile-navigation";
 
@@ -83,7 +84,11 @@ export default function Navbar({ children }) {
   }, []);
   useEffect(() => () => { if (closeTimer.current) clearTimeout(closeTimer.current); }, []);
   useEffect(() => { setHash(window.location.hash); const change = () => setHash(window.location.hash); window.addEventListener("hashchange", change); return () => window.removeEventListener("hashchange", change); }, [pathname]);
-  useEffect(() => { if (open) close(false); /* navigation changes close the drawer */ }, [pathname]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (lastPath.current === pathname) return;
+    lastPath.current = pathname;
+    if (open) close(false);
+  }, [pathname, open, close]);
 
   useEffect(() => {
     if (!open) return undefined;
