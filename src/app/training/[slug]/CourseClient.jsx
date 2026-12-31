@@ -258,6 +258,7 @@ function decodeSelections(value) { try { const items = JSON.parse(value); return
 
 function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPassed = false }) {
   const [currentTest, setCurrentTest] = useState(() => normalizeTest(test));
+  const [assessmentLanguage,setAssessmentLanguage] = useState("original");
   const [answers, setAnswers] = useState({});
   const [lockedAnswers, setLockedAnswers] = useState({});
   const [result, setResult] = useState(null);
@@ -331,6 +332,10 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
   }, [test?.id, test?.isAvailable, courseSlug, reload, owner]);
 
   const questions = currentTest?.questions || [];
+  const approvedLanguages = Object.keys(currentTest?.translations || {}).filter(lang=>lang==="en"||lang==="ur");
+  const translation = currentTest?.translations?.[assessmentLanguage] || null;
+  const rtl = Boolean(translation && assessmentLanguage==="ur");
+  const optionLabel = (question, option, index) => translation?.questions?.[question.id]?.options?.[index] || option;
   const deadline = currentTest?.deadlineAt ? Date.parse(currentTest.deadlineAt) : 0;
   const timed = Number(currentTest?.durationMinutes)>0;
   const remaining = deadline ? Math.max(0,Math.ceil((deadline-(clock||Date.now()))/1000)) : 0;
@@ -444,8 +449,9 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Knowledge check</p>
-          <h2 className="mt-1 text-xl font-black tracking-tight text-slate-950">{currentTest.title}</h2>
-          {currentTest.description && <p className="mt-2 max-w-3xl whitespace-pre-line text-sm leading-6 text-slate-600">{currentTest.description}</p>}
+          <h2 dir={rtl?"rtl":"auto"} className="mt-1 text-xl font-black tracking-tight text-slate-950">{translation?.title||currentTest.title}</h2>
+          {(translation?.description||currentTest.description) && <p dir={rtl?"rtl":"auto"} className="mt-2 max-w-3xl whitespace-pre-line text-sm leading-6 text-slate-600">{translation?.description||currentTest.description}</p>}
+          {approvedLanguages.length>0&&<label className="mt-3 flex flex-wrap items-center gap-2 text-sm font-semibold">Assessment language <select aria-label="Assessment language" className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-900" value={translation?assessmentLanguage:"original"} onChange={e=>setAssessmentLanguage(e.target.value)}><option value="original">Original</option>{approvedLanguages.includes("en")&&<option value="en">English</option>}{approvedLanguages.includes("ur")&&<option value="ur">اردو</option>}</select></label>}
         </div>
         <span className="shrink-0 rounded-full bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700">Pass mark {currentTest.passPercentage}%</span>
       </div>
@@ -490,15 +496,15 @@ function TestRunner({ test, courseSlug, compact = false, onCompleted, alreadyPas
               <fieldset key={question.id} disabled={disabled} className={`rounded-2xl border p-4 ${frozen ? "border-amber-200 bg-amber-50/40" : "border-slate-200 bg-slate-50/70"}`}>
                 <legend className="sr-only">Question {index + 1}</legend>
                 <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-400">Question {index + 1} · {question.points} {question.points === 1 ? "point" : "points"}{frozen && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-700">Locked</span>}</p>
-                <h3 className="mt-2 text-base font-extrabold leading-6 text-slate-900"><TranslatableText text={question.question} /></h3>
-                {(question.questionType === "multiple_choice" || question.questionType === "true_false") && <div className="mt-3 grid gap-2">{(question.questionType === "true_false" ? ["True", "False"] : question.options).map((option) => (
+                <h3 dir={rtl?"rtl":"auto"} lang={rtl?"ur":undefined} className="mt-2 break-words text-base font-extrabold leading-7 text-slate-900">{translation?.questions?.[question.id]?.question||question.question}</h3>
+                {(question.questionType === "multiple_choice" || question.questionType === "true_false") && <div className="mt-3 grid gap-2">{(question.questionType === "true_false" ? ["True", "False"] : question.options).map((option,optionIndex) => (
                   <label key={option} className={`flex min-h-12 items-center gap-3 rounded-xl border px-3 py-3 text-sm ${disabled ? "cursor-not-allowed border-slate-200 bg-white/60 text-slate-500" : "cursor-pointer border-slate-200 bg-white text-slate-700 hover:border-blue-200"} ${answers[question.id] === option ? "border-blue-400 bg-blue-50 text-blue-800" : ""}`}>
-                    <input type="radio" name={`q-${question.id}-${currentTest.id}`} value={option} checked={answers[question.id] === option} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="h-4 w-4 accent-blue-700" />{option}
+                    <input type="radio" name={`q-${question.id}-${currentTest.id}`} value={option} checked={answers[question.id] === option} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="h-4 w-4 shrink-0 accent-blue-700" /><span dir={rtl?"rtl":"auto"} className="min-w-0 break-words">{optionLabel(question,option,optionIndex)}</span>
                   </label>
                 ))}</div>}
-                {question.questionType === "multiple_select" && <div className="mt-3 grid gap-2"><p className="text-xs text-slate-500">Select all correct answers.</p>{question.options.map((option)=><label key={option} className="flex min-h-12 items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm dark:border-slate-700 dark:bg-slate-900"><input type="checkbox" checked={decodeSelections(answers[question.id]).includes(option)} onChange={(event)=>{const checked=event.currentTarget.checked;setAnswers((old)=>{const previous=decodeSelections(old[question.id]);const next=checked?[...previous,option]:previous.filter((value)=>value!==option);return {...old,[question.id]:next.length?JSON.stringify(next.sort()):""};});}} className="h-5 w-5 shrink-0 accent-blue-700"/><span className="break-words">{option}</span></label>)}</div>}
-                {["short_answer","fill_blank"].includes(question.questionType) && <label className="mt-3 block"><span className="sr-only">Answer to question {index + 1}</span><input type="text" maxLength={4000} value={answers[question.id] ?? ""} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm" placeholder="Type your answer" autoComplete="off" /></label>}
-                {["long_answer","scenario","case_study","practical","analytical"].includes(question.questionType)&&<label className="mt-3 block"><span className="sr-only">Answer to question {index+1}</span><textarea rows={5} maxLength={4000} value={answers[question.id]??""} onChange={(event)=>{const value=event.currentTarget.value;setAnswers((old)=>({...old,[question.id]:value}));}} className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-slate-700 dark:bg-slate-900" placeholder="Write your answer"/><span className="text-xs text-slate-500">Administrator review is required.</span></label>}
+                {question.questionType === "multiple_select" && <div className="mt-3 grid gap-2"><p className="text-xs text-slate-500">Select all correct answers.</p>{question.options.map((option,optionIndex)=><label key={option} className="flex min-h-12 items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm dark:border-slate-700 dark:bg-slate-900"><input type="checkbox" checked={decodeSelections(answers[question.id]).includes(option)} onChange={(event)=>{const checked=event.currentTarget.checked;setAnswers((old)=>{const previous=decodeSelections(old[question.id]);const next=checked?[...previous,option]:previous.filter((value)=>value!==option);return {...old,[question.id]:next.length?JSON.stringify(next.sort()):""};});}} className="h-5 w-5 shrink-0 accent-blue-700"/><span dir={rtl?"rtl":"auto"} className="min-w-0 break-words">{optionLabel(question,option,optionIndex)}</span></label>)}</div>}
+                {["short_answer","fill_blank"].includes(question.questionType) && <label className="mt-3 block"><span className="sr-only">Answer to question {index + 1}</span><input type="text" maxLength={4000} value={answers[question.id] ?? ""} onChange={(event) => { const value = event.currentTarget.value; setAnswers((current) => ({ ...current, [question.id]: value })); }} className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm" dir="auto" placeholder={rtl?"اپنا جواب لکھیں":"Type your answer"} autoComplete="off" /></label>}
+                {["long_answer","scenario","case_study","practical","analytical"].includes(question.questionType)&&<label className="mt-3 block"><span className="sr-only">Answer to question {index+1}</span><textarea rows={5} maxLength={4000} value={answers[question.id]??""} onChange={(event)=>{const value=event.currentTarget.value;setAnswers((old)=>({...old,[question.id]:value}));}} className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-slate-700 dark:bg-slate-900" dir="auto" placeholder={rtl?"اپنا جواب لکھیں":"Write your answer"}/><span className="text-xs text-slate-500">Administrator review is required.</span></label>}
               </fieldset>
             );
           })}

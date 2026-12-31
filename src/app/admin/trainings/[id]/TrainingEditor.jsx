@@ -445,6 +445,82 @@ function ImportPdfPanel({ moduleId, tests, setTests, onMessage }) {
   );
 }
 
+function TranslationEditor({testId}) {
+  const [language,setLanguage]=useState("ur");
+  const [consent,setConsent]=useState(false);
+  const [translation,setTranslation]=useState(null);
+  const [source,setSource]=useState(null);
+  const [draft,setDraft]=useState(null);
+  const [reviewed,setReviewed]=useState(false);
+  const [dirty,setDirty]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState("");
+  const epoch=useRef(0);
+  useEffect(()=>()=>{epoch.current++;},[]);
+  const base="admin/training-tests/"+testId+"/translations/"+language;
+  const buttonClass="min-h-11 rounded-xl border border-blue-200 px-3 py-2 text-sm font-bold text-blue-800 disabled:opacity-50 dark:border-slate-600 dark:text-blue-300";
+  const inputClass="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900";
+  function record(response){
+    if(!response?.translation||!response?.source)throw new Error("Translation data was incomplete.");
+    setTranslation(response.translation);setSource(response.source);setDraft(response.translation.payload);setDirty(false);setReviewed(false);
+  }
+  async function action(mode){
+    if(busy)return;
+    const token=getApiToken(),run=++epoch.current,valid=()=>epoch.current===run&&getApiToken()===token;
+    setBusy(true);setMessage("");
+    try{
+      let response;
+      if(mode==="generate"){
+        do{
+          response=await apiRequest(base+"/step",{method:"POST",auth:token,body:{consent:true},timeoutMs:110000});
+          if(!valid())return;
+          record(response);
+          if(response.translation.status!=="ready")break;
+          await new Promise(resolve=>setTimeout(resolve,500));
+        }while(valid());
+      }else if(mode==="save"){
+        response=await apiRequest(base,{method:"PUT",auth:token,body:{fingerprint:translation.fingerprint,revision:translation.revision,payload:draft}});
+        if(valid())record(response);
+      }else if(mode==="approve"){
+        response=await apiRequest(base+"/approve",{method:"POST",auth:token,body:{fingerprint:translation.fingerprint,revision:translation.revision,reviewed:true}});
+        if(valid())record(response);
+      }else{
+        response=await apiRequest(base,{auth:token});
+        if(valid())record(response);
+      }
+      if(valid())setMessage(response?.translation?.status==="approved"?"Approved translation is available to learners when the original assessment is published.":response?.translation?.status==="complete"?"Review every translation and answer equivalent before approval.":response?.translation?.status==="running"?"A batch is running. Check saved translation before continuing.":"Saved translation loaded.");
+    }catch(error){if(valid())setMessage(error.message||"Translation request interrupted. Reload saved progress before retrying.");}
+    finally{if(valid())setBusy(false);}
+  }
+  function edit(key,value){setDraft(old=>({...old,[key]:value}));setDirty(true);setReviewed(false);}
+  function editQuestion(id,key,value){setDraft(old=>({...old,questions:old.questions.map(q=>q.id===id?{...q,[key]:value}:q)}));setDirty(true);setReviewed(false);}
+  const editable=translation?.status==="complete"&&!busy;
+  return <details className="mt-4 min-w-0 rounded-2xl border border-blue-200 p-4 dark:border-slate-700">
+    <summary className="cursor-pointer text-sm font-bold">English / Urdu assessment translations</summary>
+    <p className="mt-2 text-xs text-slate-500">Save the original questions first. Generate both languages separately, review meaning and option order, and approve each translation. Learners use the same test, answers, time limit and points.</p>
+    <div className="mt-3 flex flex-wrap gap-2"><label className="text-sm">Target language <select className="ml-2 min-h-11 rounded-lg border px-2 dark:bg-slate-900" disabled={busy||dirty} value={language} onChange={e=>{setLanguage(e.target.value);setTranslation(null);setSource(null);setDraft(null);setMessage("");setReviewed(false);}}><option value="ur">Urdu / اردو</option><option value="en">English</option></select></label><button type="button" className={buttonClass} disabled={busy||dirty} onClick={()=>action("load")}>Load saved translation</button></div>
+    <label className="mt-3 flex items-start gap-2 text-xs"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/> I approve sending the saved assessment and answer material to the configured AI provider for translation.</label>
+    <div className="mt-3 flex flex-wrap gap-2"><button type="button" className={buttonClass} disabled={busy||!consent||dirty||["complete","approved"].includes(translation?.status)} onClick={()=>action("generate")}>{busy?"Working…":"Generate / resume translation"}</button>{busy&&<button type="button" className={buttonClass} onClick={()=>{epoch.current++;setBusy(false);setMessage("Paused after the current server request. Reload saved progress before continuing.");}}>Pause</button>}</div>
+    {translation&&<p className="mt-3 text-xs font-semibold">{translation.translated}/{translation.total} questions · {translation.status} · {translation.calls} calls reserved</p>}
+    {message&&<p role="status" className="mt-2 break-words text-sm">{message}</p>}
+    {draft?.title&&<div className="mt-4 space-y-3">
+      <label className="block text-xs font-bold">Translated title<input dir={language==="ur"?"rtl":"ltr"} className={inputClass} disabled={!editable} value={draft.title} onChange={e=>edit("title",e.target.value)}/></label>
+      <label className="block text-xs font-bold">Translated instructions<textarea dir={language==="ur"?"rtl":"ltr"} className={inputClass} disabled={!editable} rows={2} value={draft.description||""} onChange={e=>edit("description",e.target.value)}/></label>
+      <div className="max-h-[32rem] space-y-3 overflow-y-auto">{draft.questions.map((q,index)=>{
+        const original=source?.questions?.find(item=>item.id===q.id);
+        return <div key={q.id} className="min-w-0 rounded-xl border border-slate-200 p-3 dark:border-slate-700"><p className="text-xs font-bold">Question {index+1} · Original ID {q.id}</p><p className="mt-1 break-words text-xs">{original?.question}</p><textarea aria-label={"Translated question "+(index+1)} dir={language==="ur"?"rtl":"ltr"} className={inputClass+" mt-2"} rows={2} value={q.question} disabled={!editable} onChange={e=>editQuestion(q.id,"question",e.target.value)}/>
+          {q.options.map((option,i)=><label className="mt-2 block text-xs" key={i}>Option {i+1} · {original?.options[i]}{original?.accepted_answers?.includes(original?.options[i])?" (original correct option)":""}<input dir={language==="ur"?"rtl":"ltr"} className={inputClass} disabled={!editable} value={option} onChange={e=>editQuestion(q.id,"options",q.options.map((v,j)=>j===i?e.target.value:v))}/></label>)}
+          <p className="mt-2 break-words text-xs">Original accepted answer(s): {original?.accepted_answers?.join(" · ")}</p>
+          <label className="mt-2 block text-xs">Translated accepted/model answers (one per line)<textarea dir={language==="ur"?"rtl":"ltr"} className={inputClass} disabled={!editable} rows={3} value={q.accepted_answers.join("\n")} onChange={e=>editQuestion(q.id,"accepted_answers",e.target.value.split("\n"))}/></label>
+          <label className="mt-2 block text-xs">Explanation<textarea dir={language==="ur"?"rtl":"ltr"} className={inputClass} disabled={!editable} rows={2} value={q.explanation} onChange={e=>editQuestion(q.id,"explanation",e.target.value)}/></label>
+          <label className="mt-2 block text-xs">Marking rubric<textarea dir={language==="ur"?"rtl":"ltr"} className={inputClass} disabled={!editable} rows={2} value={q.rubric} onChange={e=>editQuestion(q.id,"rubric",e.target.value)}/></label>
+        </div>;
+      })}</div>
+      {translation.status==="complete"&&<div className="space-y-2"><div className="flex flex-wrap gap-2"><button type="button" className={buttonClass} disabled={busy||!dirty} onClick={()=>action("save")}>Save translation edits</button>{dirty&&<button type="button" className={buttonClass} disabled={busy} onClick={()=>{setDraft(translation.payload);setDirty(false);setReviewed(false);}}>Discard unsaved edits</button>}</div><label className="flex items-start gap-2 text-xs"><input type="checkbox" disabled={dirty||busy} checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/> I reviewed the language, original answer positions, equivalent answers and rubrics. Approved translations cannot be edited in place.</label><button type="button" className={buttonClass} disabled={busy||dirty||!reviewed} onClick={()=>action("approve")}>Approve translation</button></div>}
+    </div>}
+  </details>;
+}
+
 function QuestionEditor({ moduleId, test, setTest, onMessage }) {
   const questions = test?.questions || [];
   const [busy, setBusy] = useState(false);
@@ -724,6 +800,7 @@ export default function TrainingEditor({ identifier, assessmentOnly = false, ini
           <div className="flex flex-wrap items-end justify-between gap-2 sm:col-span-2"><div className="flex gap-2"><button type="submit" disabled={testBusy} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"><Save size={15} /> Save test</button><button type="button" onClick={() => removeTest(test)} disabled={testBusy} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-700 disabled:opacity-50"><Trash2 size={15} /> Delete</button></div></div>
         </form>
         <div className="mt-4"><QuestionEditor moduleId={module.id} test={test} setTest={(updater) => setTests((current) => current.map((t) => t.id === test.id ? (typeof updater === "function" ? updater(t) : updater) : t))} onMessage={showMessage} /></div>
+        <TranslationEditor key={test.id} testId={test.id} />
         <AssessmentResults testId={test.id} />
         <AiAssessmentReviews testId={test.id} />
       </div>)}
