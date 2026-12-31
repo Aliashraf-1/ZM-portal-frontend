@@ -1,12 +1,13 @@
 import { apiRequest, getApiToken } from "@/lib/api";
 
 export async function getTrainingCourses() {
-  const response = await apiRequest("training/courses");
-  return response.courses || [];
+  const response = await apiRequest("training/courses", { moduleReadRecovery: true });
+  if (!Array.isArray(response?.courses)) throw new Error("The service did not return a valid training list. Please retry.");
+  return response.courses;
 }
 
 export async function getTrainingCourse(slug) {
-  const response = await apiRequest(`training/courses/${encodeURIComponent(slug)}`);
+  const response = await apiRequest(`training/courses/${encodeURIComponent(slug)}`, { moduleReadRecovery: true });
   return response.course;
 }
 
@@ -119,17 +120,18 @@ function normalizeLegacyCourse(course, quiz = null) {
 }
 
 export async function getAdminModules() {
-  const response = await apiRequest("admin/training-modules");
-  return response.modules || [];
+  const response = await apiRequest("admin/training-modules", { moduleReadRecovery: true });
+  if (!Array.isArray(response?.modules)) throw new Error("The service did not return a valid training module list. Retry loading; existing modules have not been changed.");
+  return response.modules;
 }
 
 export async function getAdminModule(identifier) {
   if (/^\d+$/.test(String(identifier))) {
-    const response = await apiRequest(`admin/training-modules/${identifier}`);
+    const response = await apiRequest(`admin/training-modules/${identifier}`, { moduleReadRecovery: true });
     return response.module;
   }
   // Keep bookmarked /admin/trainings/{old-course-slug} links working while the route moves to [id].
-  const response = await apiRequest(`admin/courses/${encodeURIComponent(identifier)}`);
+  const response = await apiRequest(`admin/courses/${encodeURIComponent(identifier)}`, { moduleReadRecovery: true });
   return normalizeLegacyCourse(response.course);
 }
 
@@ -172,7 +174,7 @@ export async function reorderTrainingSections(moduleId, ids) {
 }
 
 export async function getTrainingResources(moduleId) {
-  const response = await apiRequest(`admin/training-modules/${moduleId}/resources`);
+  const response = await apiRequest(`admin/training-modules/${moduleId}/resources`, { moduleReadRecovery: true });
   return response.resources || [];
 }
 
@@ -386,7 +388,7 @@ export async function reorderTrainingResources(moduleId, ids, sectionId = null) 
 }
 
 export async function getAdminTrainingTest(moduleId) {
-  const response = await apiRequest(`admin/training-modules/${moduleId}/test`);
+  const response = await apiRequest(`admin/training-modules/${moduleId}/test`, { moduleReadRecovery: true });
   return { tests: response.tests || [], test: response.test || null };
 }
 

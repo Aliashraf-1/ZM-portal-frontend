@@ -39,6 +39,7 @@ export async function apiRequest(path, options = {}) {
     headers: extraHeaders = {},
     timeoutMs = 30000,
     signal,
+    moduleReadRecovery = false,
     ...fetchOptions
   } = options;
   const headers = { Accept: "application/json", ...extraHeaders };
@@ -63,8 +64,10 @@ export async function apiRequest(path, options = {}) {
 
   let response;
   let raw;
+  const normalizedPath = String(path).replace(/^\/+/, "");
+  const recoveryEligible = moduleReadRecovery && method.toUpperCase() === "GET" && Boolean(token);
   try {
-    response = await fetch(`${API_ROOT}/${String(path).replace(/^\/+/, "")}`, {
+    response = await fetch(`${API_ROOT}/${normalizedPath}`, {
       method,
       headers,
       body: requestBody,
@@ -74,6 +77,17 @@ export async function apiRequest(path, options = {}) {
       signal: controller.signal,
     });
     raw = await response.text();
+    let parsed = null;
+    try { parsed = JSON.parse(raw); } catch { /* Classified below. */ }
+    const malformed = parsed === null || typeof parsed !== "object" || Array.isArray(parsed);
+    // Recover only opted-in authenticated module reads; never replay writes or bypass auth/locks.
+    if (recoveryEligible && malformed && (response.ok || response.status >= 500)) {
+      response = await fetch(`/portal-module-data?path=${encodeURIComponent(normalizedPath)}`, {
+        method: "GET", headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+        credentials: "same-origin", cache: "no-store", signal: controller.signal,
+      });
+      raw = await response.text();
+    }
   } catch (cause) {
     if (signal?.aborted) throw cause;
     const error = new Error(timedOut
@@ -107,9 +121,11 @@ export async function apiRequest(path, options = {}) {
     error.payload = payload;
     throw error;
   }
-  if (response.status !== 204 && (payload === null || typeof payload !== "object")) {
+  if (response.status !== 204 && (payload === null || typeof payload !== "object" || Array.isArray(payload))) {
     const error = new Error("The service returned an unexpected response. Please try again shortly.");
     error.status = 502;
+    error.httpStatus = response.status;
+    error.responseKind = !raw ? "empty" : /^\s*</.test(raw) ? "html" : "invalid-json";
     throw error;
   }
   return payload;
