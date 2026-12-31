@@ -35,8 +35,9 @@ async function mock(page, user = learner, custom = null) {
     localStorage.setItem('zd_auth', JSON.stringify({ token: 'mobile-fixture-token', user: account }));
     localStorage.setItem('zd_theme', 'light');
   }, user);
-  await page.route('**/api/**', async (route) => {
-    const path = new URL(route.request().url()).pathname;
+  await page.route(url => url.pathname.startsWith('/api/') || url.pathname === '/portal-upload', async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname === '/portal-upload' ? '/api/' + url.searchParams.get('path').split('?')[0] : url.pathname;
     if (custom && await custom(route, path)) return;
     if (path === '/api/auth/me') return route.fulfill({ json: { user } });
     if (path === '/api/training/courses') return route.fulfill({ json: { courses: [course] } });
@@ -246,4 +247,18 @@ test('standalone and in-training assessment workspaces read and create the same 
   await page.getByRole('tab',{name:'Test Section'}).click();
   await expect(page.getByRole('heading',{name:/Shared assessment draft/})).toContainText('Draft');
   expect(writes).toBe(1);
+});
+
+test('the optimized Next.js build exposes the dedicated upload relay without leaking credentials or reaching production',async({request})=>{
+  const ref='7490f469-a309-4a4b-99fe-e9740a9ddbf3';
+  const path='/portal-upload?path='+encodeURIComponent('admin/training-modules/42/uploads/'+ref);
+  const response=await request.get(path);
+  expect(response.status()).toBe(401);
+  expect(response.headers()['x-zd-upload-transport']).toBe('relay-v1');
+  expect(response.headers()['content-type']).toContain('application/json');
+  const invalid=await request.get('/portal-upload?path='+encodeURIComponent('admin/users'));
+  expect(invalid.status()).toBe(400);
+  const upload=await request.post('/portal-upload?path='+encodeURIComponent('admin/uploads/chunk'),{multipart:{upload_id:ref,chunk_index:'0',total_chunks:'1',file:{name:'test.part',mimeType:'application/octet-stream',buffer:Buffer.from([1,2,3])}}});
+  expect(upload.status()).toBe(401);
+  expect(upload.headers()['x-zd-upload-transport']).toBe('relay-v1');
 });
