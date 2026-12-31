@@ -2,6 +2,7 @@
 // Never accept a URL, arbitrary API path, redirect or mutation from the browser.
 export function canonicalModuleReadPath(path) {
   if (typeof path !== "string") return null;
+  if (path === "admin/training-modules" || path === "training/courses") return path;
   const admin = /^admin\/training-modules\/([0-9]{1,20})(?:\/(resources|test))?$/.exec(path);
   if (admin) return "admin/training-modules/" + admin[1] + (admin[2] ? "/" + admin[2] : "");
   const course = /^(training\/courses|admin\/courses)\/([^/]{1,1440})$/.exec(path);
