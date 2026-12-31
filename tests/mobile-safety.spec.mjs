@@ -35,8 +35,9 @@ async function mock(page, user = learner, custom = null) {
     localStorage.setItem('zd_auth', JSON.stringify({ token: 'mobile-fixture-token', user: account }));
     localStorage.setItem('zd_theme', 'light');
   }, user);
-  await page.route('**/api/**', async (route) => {
-    const path = new URL(route.request().url()).pathname;
+  await page.route(url => url.pathname.startsWith('/api/') || url.pathname === '/portal-upload', async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname === '/portal-upload' ? '/api/' + url.searchParams.get('path').split('?')[0] : url.pathname;
     if (custom && await custom(route, path)) return;
     if (path === '/api/auth/me') return route.fulfill({ json: { user } });
     if (path === '/api/training/courses') return route.fulfill({ json: { courses: [course] } });
