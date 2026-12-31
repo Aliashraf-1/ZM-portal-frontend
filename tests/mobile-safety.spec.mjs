@@ -127,7 +127,7 @@ test('mobile admin drawer and resource editor preserve readable controls at narr
   await trigger.click();
   const drawer = page.locator('#admin-mobile-navigation');
   await expect(drawer).toBeVisible();
-  await expect(drawer.getByRole('link', { name: 'Roles' })).toBeVisible();
+  await expect(drawer.getByRole('link', { name: 'Roles & permissions' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(drawer).toHaveCount(0);
 });
