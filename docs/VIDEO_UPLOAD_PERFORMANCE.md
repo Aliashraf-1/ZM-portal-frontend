@@ -1,10 +1,11 @@
-# Video upload performance release
+# Direct video upload deployment
 
-- Existing videos, PDFs, records and resource paths are unchanged.
-- Fresh videos up to 8 MiB use direct multipart upload by default; an explicit build-time `NEXT_PUBLIC_VIDEO_DIRECT_UPLOAD_MB` (5–32) can raise the limit only after verifying the frontend proxy and the effective backend HTTP/PHP limits. A repository .user.ini is not proof of the live limits.
-- A definitive 413 on a fresh direct video above 5 MiB checks its existing receipt before falling back to 5 MiB chunks under the same UUID. Network failures and unknown responses never cause a second final write.
-- Resumed references retain their original 5 MiB boundaries. New chunked videos of at least three chunks use two bounded in-flight requests; the API still locks each upload session for writes and assembly.
-- Cancel stops transfers, not an already-started finalization. The upload reference remains available for safe checking/resume.
-- Progress measures unique logical bytes. Speed is based on actual transfer events, excludes checkpointed bytes, and is an estimate rather than a promise.
-- Verify live with isolated 5/10/25/50/100/250/500 MiB files as supported, mobile interruptions, and playback. Compare network waterfall, PHP/Laravel logs (training_upload_finalization), and actual bytes/time. Do not use existing production resources as test fixtures.
-- If the server rejects chunks themselves, check effective PHP upload_max_filesize/post_max_size, reverse proxy request-body limits, free space for parts plus assembly, storage permissions, and server error logs before changing thresholds.
+New video uploads send the complete file in one multipart request, including videos up to 1 GiB (1,073,741,824 bytes). No application-managed video chunks, chunk checkpoint calls, assembly, or automatic chunk fallback. PDFs and images retain their existing upload protocol.
+
+Production video requests go directly from https://zameendost.online to https://api.zameendost.online to avoid the Next.js reverse proxy. Laravel still requires the existing authenticated administrator bearer token; only the trusted production origin is used. CORS and TLS must be configured and tested. Local development and browser regression tests use the same-origin route.
+
+A size rejection (413) is a hosting configuration issue, not permission to split the file. A lost response or cancellation is reconciled with the original upload receipt; retry the whole original file with the same reference. Legacy partial chunk data is not deleted or overwritten by this release.
+
+Check the effective web PHP configuration (not CLI alone), upload_max_filesize >= 1024M, post_max_size > 1024M (e.g. 1100M), request-body limits, LiteSpeed/proxy transfer timeouts and PHP input time, and free temporary/final storage. A slow 1 GiB upload may exceed the existing 600 second input timeout. Configure an appropriate bounded timeout based on actual hosting capacity; do not increase memory to hold the file. A 1 GiB file at 10 Mbps requires about 14 minutes just to send. Do not claim 1 GiB production support until a real authenticated test confirms it.
+
+The automated size-policy test uses small fixtures with substituted file-size metadata. It does not transfer 1 GiB over the network. Verify actual 5/25/100/250/500/1024 MiB test videos on isolated test resources, correct byte counts, duration/playback, transfer time, memory, response recovery and legacy resources. If hosting cannot accept a single request, use compatible authorized storage or upgrade the hosting; do not silently fall back to chunks.

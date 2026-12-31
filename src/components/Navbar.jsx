@@ -53,7 +53,7 @@ export default function Navbar({ children }) {
   const [user, setUser] = useState(null);
   const [open, setOpen] = useState(false);
   const [closing, setClosing] = useState(false);
-  const [pinned, setPinned] = useState(false);
+  const [railHovered, setRailHovered] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState({});
   const trigger = useRef(null);
   const drawer = useRef(null);
@@ -148,8 +148,8 @@ export default function Navbar({ children }) {
       </Link>
       <span className="ml-auto hidden truncate text-xs font-semibold text-slate-500 sm:block">{user?.role === "admin" ? "Admin workspace" : user ? "Learning workspace" : "Learning portal"}</span>
     </header>
-    <aside className={"zd-desktop-rail" + (pinned ? " is-pinned" : "")} aria-label="Workspace sidebar">
-      <div className="zd-rail-top"><button type="button" className="zd-nav-item" aria-label="Toggle sidebar labels" aria-expanded={pinned} title="Toggle sidebar labels" onClick={() => setPinned((old) => !old)}><Menu size={21} aria-hidden="true"/><span className="zd-nav-label">Workspace</span></button></div>
+    <aside className={"zd-desktop-rail" + (railHovered ? " is-hovered" : "")} aria-label="Workspace sidebar" onPointerEnter={event => { if (event.pointerType === "mouse") setRailHovered(true); }} onPointerLeave={() => setRailHovered(false)}>
+      <div className="zd-rail-top"><div className="zd-nav-item" aria-hidden="true"><Menu size={21}/><span className="zd-nav-label">Workspace</span></div></div>
       {renderNav(false)}
       {user && <div className="zd-nav-account"><UserRound size={21} aria-hidden="true"/><span className="zd-nav-label"><strong>{user.name}</strong><small>{user.role === "admin" ? "Administrator" : "Learner"}</small></span></div>}
     </aside>
