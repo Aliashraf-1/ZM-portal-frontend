@@ -46,7 +46,7 @@ function AssessmentHistory() {
       if (epoch.current === generation && scopeKey() === scope) setError(cause.message || "Review unavailable.");
     } finally { if (epoch.current === generation && scopeKey() === scope) setBusy(false); }
   }
-  return <section className="mt-8" aria-label="Assessment history">
+  return <section id="assessment-history" className="mt-8 scroll-mt-20" aria-label="Assessment history">
     <h2 className="mb-4 text-xl font-bold text-slate-950 dark:text-white">Assessment history</h2>
     {busy && <p role="status" className="mb-3 text-sm text-slate-500">Loading saved assessments…</p>}
     {error && <p role="status" className="mb-3 rounded-xl border border-amber-200 p-3 text-sm">{error} <button type="button" onClick={() => request()} className="font-bold underline">Retry</button></p>}

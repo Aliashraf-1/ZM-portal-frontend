@@ -96,6 +96,7 @@ async function editor({ tests = [original], failGeneration = false, initialTab =
     '@/lib/content': content,
     '@/components/AiAssessmentPanel': () => null,
     '@/components/AiAssessmentReviews': () => null,
+    '@/components/AssessmentResults': () => null,
     '@/lib/auth': { getCurrentUser: () => ({ id: 2, role: 'admin' }) },
     '@/lib/api': { getApiToken: () => 'test-token' },
     'next/link': ({ href, children, ...props }) => React.createElement('a', { href, ...props }, children),

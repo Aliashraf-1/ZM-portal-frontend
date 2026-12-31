@@ -247,3 +247,56 @@ main h1, main h2, main h3, main p, main td, main th, main label { overflow-wrap:
   .zd-document-card, .zd-section-card { border-radius: 1rem; }
   .zd-reader-dialog { padding-inline: max(0.5rem, env(safe-area-inset-left), env(safe-area-inset-right)); }
 }
+
+
+/* Unified workspace chrome: the fixed desktop rail reserves 72px only.
+   Its temporary flyout is above content, not a reflow; the mobile drawer is modal. */
+.zd-portal-header { position:sticky; top:0; z-index:50; height:64px; display:flex; align-items:center; gap:12px; padding:0 clamp(12px,3vw,32px); background:var(--zd-nav-bg); color:var(--zd-text); border-bottom:1px solid var(--zd-border); backdrop-filter:blur(18px); }
+.zd-mobile-trigger,.zd-drawer-close { display:grid; place-items:center; flex:none; width:44px; height:44px; border:1px solid var(--zd-border); border-radius:12px; background:var(--zd-surface-soft); color:var(--zd-text); touch-action:pan-y; }
+.zd-desktop-rail { display:none; }
+.zd-portal-content { min-width:0; }
+.zd-nav-scroll { min-height:0; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; scrollbar-width:thin; flex:1; padding:8px; }
+.zd-nav-group { border-bottom:1px solid var(--zd-border); padding:6px 0; }
+.zd-nav-group:last-child { border-bottom:0; }
+.zd-nav-group-heading { width:100%; height:28px; display:flex; align-items:center; justify-content:space-between; gap:6px; padding:0 8px; color:var(--zd-text-muted); font-size:10px; font-weight:750; letter-spacing:.075em; text-transform:uppercase; white-space:nowrap; text-align:left; overflow:hidden; }
+.zd-nav-group-heading svg { flex:none; transition:transform 180ms ease; }
+.zd-nav-group-items { display:grid; grid-template-rows:1fr; transition:grid-template-rows 180ms ease, opacity 180ms ease; }
+.zd-nav-group-items > div { min-height:0; overflow:hidden; }
+.zd-nav-group-items.is-closed { grid-template-rows:0fr; opacity:0; visibility:hidden; }
+.zd-nav-item { width:100%; position:relative; display:flex; align-items:center; gap:12px; height:44px; padding:0 12px; border:0; border-radius:10px; text-align:left; text-decoration:none; color:var(--zd-text-muted); font-size:13px; font-weight:650; white-space:nowrap; transition:background-color 180ms ease,color 180ms ease; }
+.zd-nav-item svg,.zd-nav-account > svg { flex:none; }
+.zd-nav-item:hover,.zd-nav-item:focus-visible { color:var(--zd-blue); background:var(--zd-surface-soft); }
+.zd-nav-item[aria-current="page"] { color:var(--zd-blue); background:color-mix(in srgb,var(--zd-blue) 13%,var(--zd-surface)); font-weight:750; }
+.zd-nav-item[aria-current="page"]::before { content:""; position:absolute; inset-block:9px; left:0; width:3px; background:var(--zd-blue); border-radius:4px; animation:zd-nav-active 180ms ease both; }
+@keyframes zd-nav-active { from { transform:scaleY(.35);opacity:.4; } to { transform:scaleY(1);opacity:1; } }
+.zd-nav-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; transition:opacity 180ms ease,transform 180ms ease; }
+.zd-nav-account,.zd-mobile-account { display:flex; align-items:center; gap:12px; padding:12px; margin:8px; border:1px solid var(--zd-border); border-radius:12px; color:var(--zd-text); background:var(--zd-surface-soft); }
+.zd-nav-account strong,.zd-nav-account small { display:block; overflow:hidden; text-overflow:ellipsis; }
+.zd-nav-account strong { font-size:13px; }
+.zd-nav-account small { font-size:11px; color:var(--zd-text-muted); }
+.zd-drawer-layer { position:fixed; inset:0; z-index:90; background:rgba(4,13,30,.53); animation:zd-drawer-fade 180ms ease both; }
+.zd-mobile-drawer { height:100%; height:100dvh; width:min(320px,calc(100vw - 36px)); display:flex; flex-direction:column; background:var(--zd-surface); color:var(--zd-text); box-shadow:16px 0 50px rgba(6,20,46,.25); padding-top:env(safe-area-inset-top); padding-bottom:env(safe-area-inset-bottom); animation:zd-drawer-in 200ms cubic-bezier(.2,.8,.2,1) both; touch-action:pan-y; }
+.zd-drawer-title { flex:none; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:16px; border-bottom:1px solid var(--zd-border); }
+.zd-drawer-layer.is-closing { animation:zd-drawer-fade 180ms ease reverse both; }
+.zd-drawer-layer.is-closing .zd-mobile-drawer { animation:zd-drawer-in 180ms ease reverse both; }
+@keyframes zd-drawer-fade { from {opacity:0} to {opacity:1} }
+@keyframes zd-drawer-in { from {transform:translateX(-100%)} to {transform:translateX(0)} }
+@media (min-width:1024px) {
+  .zd-mobile-trigger,.zd-drawer-layer { display:none; }
+  .zd-portal-content { margin-left:72px; }
+  .zd-desktop-rail { display:flex; flex-direction:column; position:fixed; z-index:45; top:64px; bottom:0; left:0; width:72px; overflow:hidden; background:var(--zd-surface); color:var(--zd-text); border-right:1px solid var(--zd-border); box-shadow:var(--zd-card-shadow); transition:width 200ms cubic-bezier(.2,.8,.2,1),box-shadow 200ms ease; }
+  .zd-desktop-rail .zd-nav-scroll { padding:8px; }
+  .zd-desktop-rail .zd-nav-label { opacity:0; transform:translateX(-7px); }
+  .zd-desktop-rail .zd-nav-group-heading { opacity:0; height:13px; pointer-events:none; }
+  .zd-desktop-rail .zd-nav-account { padding:8px; }
+  .zd-rail-top { padding:8px; border-bottom:1px solid var(--zd-border); }
+  .zd-desktop-rail.is-pinned,.zd-desktop-rail:has(:focus-visible) { width:264px; }
+  .zd-desktop-rail.is-pinned .zd-nav-label,.zd-desktop-rail:has(:focus-visible) .zd-nav-label { opacity:1;transform:none; }
+  .zd-desktop-rail.is-pinned .zd-nav-group-heading,.zd-desktop-rail:has(:focus-visible) .zd-nav-group-heading { opacity:1;height:28px;pointer-events:auto; }
+}
+@media (min-width:1024px) and (hover:hover) and (pointer:fine) {
+  .zd-desktop-rail:hover { width:264px; box-shadow:12px 0 35px rgba(12,32,65,.15); }
+  .zd-desktop-rail:hover .zd-nav-label { opacity:1;transform:none; }
+  .zd-desktop-rail:hover .zd-nav-group-heading { opacity:1;height:28px;pointer-events:auto; }
+}
+@media (prefers-reduced-motion:reduce) { .zd-desktop-rail,.zd-nav-label,.zd-nav-group-items,.zd-nav-group-heading svg,.zd-drawer-layer,.zd-mobile-drawer,.zd-nav-item[aria-current="page"]::before { animation-duration:.01ms!important;transition-duration:.01ms!important; } }
