@@ -318,3 +318,11 @@ main h1, main h2, main h3, main p, main td, main th, main label { overflow-wrap:
   .zd-desktop-rail.is-hovered .zd-nav-label { opacity:1; transform:none; }
   .zd-desktop-rail.is-hovered .zd-nav-group-heading { opacity:1; height:28px; pointer-events:auto; }
 }
+
+/* Header notification surface, independent of desktop rail width. */
+.zd-notification-root { position:relative; flex:none; margin-left:auto; }
+.zd-notification-trigger { position:relative; display:flex; align-items:center; justify-content:center; width:44px; height:44px; border-radius:12px; border:1px solid var(--zd-border); color:var(--zd-text); background:var(--zd-surface); transition:background 180ms ease,color 180ms ease; }
+.zd-notification-trigger:hover,.zd-notification-trigger:focus-visible { color:var(--zd-blue); background:var(--zd-surface-soft); }
+.zd-notification-count { position:absolute; right:-4px; top:-5px; min-width:19px; height:19px; padding:0 4px; border-radius:100px; background:#be123c; color:#fff; font-size:10px; font-weight:800; display:flex; align-items:center; justify-content:center; }
+.zd-notification-popover { position:absolute; right:0; top:51px; width:min(380px,calc(100vw - 24px)); padding:12px; border:1px solid var(--zd-border); border-radius:16px; background:var(--zd-surface); color:var(--zd-text); box-shadow:var(--zd-card-shadow); }
+@media(max-width:639px) { .zd-notification-popover { position:fixed; top:64px; right:8px; left:8px; width:auto; } }

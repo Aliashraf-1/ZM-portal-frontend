@@ -40,6 +40,7 @@ async function render(syncUserRoles) {
     },
     '@/lib/content': { getRoles: async () => roles, syncUserRoles },
     '@/components/ProgressCharts': { ActivityTrendChart: () => null, CompletionDonut: () => null, TimePerModuleChart: () => null },
+    '@/components/UserActivityPanel': { default: () => null },
   });
   const view = await mount(Page);
   views.push(view);

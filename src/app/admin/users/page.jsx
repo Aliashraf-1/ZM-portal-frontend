@@ -5,6 +5,7 @@ import { Check, Clock3, LoaderCircle, ShieldCheck, UserRound, CalendarDays, Laye
 import { deleteUser, getAllUsers, getUserDetail } from "@/lib/auth";
 import { getRoles, syncUserRoles } from "@/lib/content";
 import { ActivityTrendChart, CompletionDonut, TimePerModuleChart } from "@/components/ProgressCharts";
+import UserActivityPanel from "@/components/UserActivityPanel";
 
 function formatDate(value) {
   if (!value) return "—";
@@ -55,7 +56,7 @@ export default function AdminUsersPage() {
     getRoles().then(setAllRoles).catch(() => setAllRoles([]));
   }, []);
 
-  const openDetail = async (user) => {
+  const openDetail = useCallback(async (user) => {
     const epoch = ++detailEpoch.current;
     setDetailLoading(true);
     setError("");
@@ -72,7 +73,13 @@ export default function AdminUsersPage() {
     } finally {
       if (epoch === detailEpoch.current) setDetailLoading(false);
     }
-  };
+  }, []);
+
+  // Notifications link directly to the authorized user's existing detail view.
+  useEffect(()=>{
+    const id=new URLSearchParams(window.location.search).get("user");
+    if(id&&/^\d+$/.test(id))openDetail({id:Number(id)});
+  },[openDetail]);
 
   const closeDetail = () => {
     detailEpoch.current += 1;
@@ -133,6 +140,7 @@ export default function AdminUsersPage() {
           </div>
         </div>
 
+        <UserActivityPanel key={user.id} userId={user.id}/>
         {user.role !== "admin" && (
           <div className="mb-6 rounded-2xl border border-indigo-100 bg-indigo-50/50 p-5">
             <p className="text-xs font-bold uppercase tracking-[0.16em] text-indigo-700">Assigned roles</p>
@@ -217,8 +225,8 @@ export default function AdminUsersPage() {
                     <p className="mt-1 text-xs text-slate-500">{attempt.courseTitle || "Archived module"} · Attempt {attempt.attemptNumber} · {formatDateTime(attempt.submittedAt)}</p>
                   </div>
                   <div className="text-right">
-                    <span className={`rounded-full px-3 py-1.5 text-xs font-bold ${attempt.passed ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>{attempt.passed ? "Passed" : "Not passed"} · {Number(attempt.score).toFixed(2).replace(/\.00$/, "")}%</span>
-                    <p className="mt-2 text-xs text-slate-500">{attempt.pointsEarned} / {attempt.pointsTotal} points</p>
+                    <span className={`rounded-full px-3 py-1.5 text-xs font-bold ${attempt.passed ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>{attempt.status==="pending_review"?"Pending review":attempt.passed?"Passed":"Not passed"}{attempt.status==="pending_review"?"":" · "+Number(attempt.score).toFixed(2).replace(/\.00$/, "")+"%"}</span>
+                    <p className="mt-2 text-xs text-slate-500">{attempt.status==="pending_review"?"Awaiting final marks":attempt.pointsEarned+" / "+attempt.pointsTotal+" points"}</p>
                   </div>
                 </div>
                 {Array.isArray(attempt.questions) && attempt.questions.length > 0 && (
@@ -241,7 +249,7 @@ export default function AdminUsersPage() {
           </div>
         </section>
 
-        <h3 className="mb-3 text-lg font-black text-slate-950 dark:text-slate-100">Visit frequency</h3>
+        <h3 className="mb-3 text-lg font-black text-slate-950 dark:text-slate-100">Recorded learning activity</h3>
         <div className="mb-6"><ActivityTrendChart visits={visits} /></div>
         <div className="space-y-3">
           {visits.length === 0 && <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 px-6 py-10 text-center text-sm text-slate-500">No module visits recorded yet.</div>}
@@ -249,7 +257,7 @@ export default function AdminUsersPage() {
             <div key={visit.moduleId} className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-sm backdrop-blur">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0"><h4 className="truncate font-extrabold text-slate-900">{visit.moduleTitle}</h4><p className="text-xs text-slate-500">{visit.moduleSlug}</p></div>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700"><CalendarDays size={13} /> {visit.visitCount} visits</span>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700"><CalendarDays size={13} /> {visit.visitCount} activity samples</span>
               </div>
               <p className="mt-2 text-xs text-slate-500">First: {formatDateTime(visit.firstVisitAt)} · Last: {formatDateTime(visit.lastVisitAt)}</p>
               {visit.timestamps.length > 0 && (
