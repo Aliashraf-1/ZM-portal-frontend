@@ -202,12 +202,16 @@ function uploadedResource(response) {
   return resource;
 }
 
-// The existing proxy already uses an 8 MiB direct-file threshold for PDFs.
-// Larger direct limits must be explicitly verified on the actual host first.
-const VIDEO_CHUNK_SIZE = 5 * 1024 * 1024;
-const configuredDirectMiB = Number(process.env.NEXT_PUBLIC_VIDEO_DIRECT_UPLOAD_MB || 8);
-const VIDEO_DIRECT_LIMIT = (Number.isFinite(configuredDirectMiB)
-  ? Math.max(5, Math.min(32, Math.floor(configuredDirectMiB))) : 8) * 1024 * 1024;
+// Browser-to-Laravel transport avoids the Next.js proxy for large video bodies.
+const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
+const DOCUMENT_CHUNK_BYTES = 5 * 1024 * 1024;
+
+function videoApiOrigin() {
+  // Fixed trusted first-party production origin; never send a bearer token to
+  // a URL supplied by an uploaded file, user input, or a third-party service.
+  return globalThis.location?.origin === "https://zameendost.online"
+    ? "https://api.zameendost.online" : "";
+}
 
 function assertTransferActive(signal) {
   if (signal?.aborted) {
@@ -218,63 +222,33 @@ function assertTransferActive(signal) {
   }
 }
 
-function waitForChunkRetry(ms, signal) {
-  assertTransferActive(signal);
-  return new Promise((resolve, reject) => {
-    const finish = () => { signal?.removeEventListener("abort", cancel); resolve(); };
-    const timer = setTimeout(finish, ms);
-    function cancel() {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", cancel);
-      try { assertTransferActive(signal); } catch (error) { reject(error); }
-    }
-    signal?.addEventListener("abort", cancel, { once: true });
-  });
-}
-
-// Count unique logical bytes for progress, never count a verified resumed
-// chunk as new network throughput. Only actual XHR progress samples contribute
-// to speed; server acknowledgement can advance confirmed byte progress.
 function videoTransferMeter(size, onProgress, onTransfer) {
-  const bytes = new Map();
+  const started = Date.now();
   let loadedBytes = 0;
-  let networkBytes = 0;
-  let started = null;
   let lastPercent = -1;
-  return {
-    report(index, amount, network = false) {
-      const previous = bytes.get(index) || 0;
-      const now = Date.now();
-      const delta = amount - previous;
-      bytes.set(index, amount);
-      loadedBytes += delta;
-      if (network && delta > 0) {
-        if (started === null) started = now;
-        else networkBytes += delta;
-      }
-      const elapsed = started === null ? 0 : (now - started) / 1000;
-      const rate = elapsed >= 0.25 && networkBytes > 0 ? networkBytes / elapsed : null;
-      const percent = Math.min(99, Math.round(100 * loadedBytes / size));
-      if (percent !== lastPercent) { lastPercent = percent; onProgress(percent); }
-      onTransfer({ loadedBytes, totalBytes: size, bytesPerSecond: rate,
-        remainingSeconds: rate ? Math.max(0, (size - loadedBytes) / rate) : null });
-    },
-    reset() {
-      bytes.clear(); loadedBytes = 0; networkBytes = 0; started = null; lastPercent = 0;
-      onProgress(0); onTransfer({ loadedBytes: 0, totalBytes: size, bytesPerSecond: null, remainingSeconds: null });
-    },
+  return (loaded, total) => {
+    if (!total || total < 1) return;
+    loadedBytes = Math.max(loadedBytes, Math.min(size, Math.floor(size * loaded / total)));
+    const elapsed = (Date.now() - started) / 1000;
+    const rate = elapsed >= 0.25 && loadedBytes > 0 ? loadedBytes / elapsed : null;
+    const percent = Math.min(99, Math.floor(100 * loadedBytes / size));
+    if (percent !== lastPercent) { lastPercent = percent; onProgress(percent); }
+    onTransfer({ loadedBytes, totalBytes: size, bytesPerSecond: rate,
+      remainingSeconds: rate ? Math.max(0, (size - loadedBytes) / rate) : null });
   };
 }
 
-function xhrRequest(path, body, onProgress, token, requestId, { signal, timeoutMs = 120000 } = {}) {
+function xhrRequest(path, body, onProgress, token, requestId, { signal, timeoutMs = 120000, directVideo = false } = {}) {
   return new Promise((resolve, reject) => {
     assertUploadSession(token);
     assertTransferActive(signal);
     const xhr = new XMLHttpRequest();
     let settled = false;
+    let idleTimer;
     const finish = (callback, value) => {
       if (settled) return;
       settled = true;
+      clearTimeout(idleTimer);
       signal?.removeEventListener("abort", cancel);
       callback(value);
     };
@@ -284,15 +258,28 @@ function xhrRequest(path, body, onProgress, token, requestId, { signal, timeoutM
       try { xhr.abort(); }
       finally { uncertain("The upload was cancelled. Check or resume the same upload reference."); }
     };
-    xhr.open("POST", `/api/${String(path).replace(/^\/+/, "")}`);
+    xhr.open("POST", `${directVideo ? videoApiOrigin() : ""}/api/${String(path).replace(/^\/+/, "")}`);
     // Allow slower mobile uploads time to finish; users can cancel transfers.
-    xhr.timeout = timeoutMs;
+    xhr.timeout = directVideo ? 0 : timeoutMs;
     xhr.setRequestHeader("Accept", "application/json");
     xhr.setRequestHeader("X-Request-ID", requestId);
     xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    // A progressing 1 GiB upload may legitimately take much longer than ten
+    // minutes. Bound inactivity, not total transfer time. Allow more time for
+    // the server to validate and publish after the last byte is transmitted.
+    const armIdle = (ms) => {
+      if (!directVideo || settled) return;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        uncertain("The direct upload stopped responding. Check the saved upload before retrying the original file.");
+        try { xhr.abort(); } catch { /* The reference is retained. */ }
+      }, ms);
+    };
     xhr.upload.onprogress = (event) => {
+      armIdle(event.lengthComputable && event.loaded >= event.total ? 300000 : 180000);
       if (event.lengthComputable && typeof onProgress === "function") onProgress(event.loaded, event.total);
     };
+    xhr.upload.onload = () => armIdle(300000);
     const uncertain = (message) => {
       const error = new Error(message);
       error.status = 0;
@@ -312,7 +299,7 @@ function xhrRequest(path, body, onProgress, token, requestId, { signal, timeoutM
           ? Object.values(payload.errors).flat().find((value) => typeof value === "string") : null;
         const message = typeof payload?.message === "string" ? payload.message : null;
         const fallback = xhr.status === 401 ? "Your session has expired. Please sign in again."
-          : xhr.status === 413 ? "This file is larger than the server allows. Please use a smaller file."
+          : xhr.status === 413 ? (directVideo ? "The host rejected this direct video upload because of its request size limit. Contact an administrator to configure support for 1 GiB videos. No chunk fallback was attempted." : "This file is larger than the server allows. Please use a smaller file.")
             : xhr.status === 429 ? "The upload service is busy. Wait briefly before resuming the same upload."
             : xhr.status === 507 ? "The server has insufficient storage for this upload. Contact an administrator."
             : xhr.status >= 500 ? "The upload service is temporarily unavailable. Please try again shortly."
@@ -343,60 +330,9 @@ function xhrRequest(path, body, onProgress, token, requestId, { signal, timeoutM
       succeed(payload);
     };
     signal?.addEventListener("abort", cancel, { once: true });
+    armIdle(180000);
     try { xhr.send(body); } catch (error) { fail(error); }
   });
-}
-
-// Chunks are the only write we may automatically retry: the server verifies the
-// same owner's upload ID, index and SHA-256 before accepting an existing chunk.
-// Never replay direct uploads or finalization automatically.
-async function sendVideoChunk(form, progress, token, requestId, index, total, onStatus, signal) {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    assertUploadSession(token);
-    assertTransferActive(signal);
-    try {
-      const ack = await xhrRequest("admin/uploads/chunk", form, progress, token, requestId, { signal, timeoutMs: 300000 });
-      if (ack.stored !== true || ack.upload_id !== requestId || ack.chunk_index !== index) {
-        const error = new Error("The server did not confirm this video chunk.");
-        error.status = 502;
-        error.uploadOutcome = "incomplete";
-        throw error;
-      }
-      return ack;
-    } catch (error) {
-      const retryable = [0, 408, 425, 429, 500, 502, 503, 504].includes(error.status)
-        && !/cancelled/i.test(error.message || "");
-      if (!retryable || attempt === 2 || (error.retryAfterMs ?? 0) > 30000) throw error;
-      assertUploadSession(token);
-      onStatus({ phase: "retrying", chunk: index + 1, total, attempt: attempt + 2 });
-      progress(0, 1);
-      await waitForChunkRetry(Math.max(750 * (attempt + 1), error.retryAfterMs ?? 0), signal);
-      assertUploadSession(token);
-      onStatus({ phase: "uploading", chunk: index + 1, total });
-    }
-  }
-}
-
-// Only skip a chunk if the authenticated server has verified the exact bytes.
-async function checkVideoChunk(chunk, index, total, requestId, token) {
-  if (!globalThis.crypto?.subtle || typeof chunk.arrayBuffer !== "function") return null;
-  assertUploadSession(token);
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", await chunk.arrayBuffer());
-  const sha = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-  assertUploadSession(token);
-  try {
-    const query = new URLSearchParams({ total_chunks: String(total), chunk_bytes: String(chunk.size), sha256: sha });
-    const saved = await apiRequest(`admin/uploads/${encodeURIComponent(requestId)}/chunks/${index}?${query}`, { auth: token, timeoutMs: 15000 });
-    assertUploadSession(token);
-    if (saved?.upload_id !== requestId || saved?.chunk_index !== index || typeof saved?.stored !== "boolean") return null;
-    return saved.stored;
-  } catch (error) {
-    assertUploadSession(token);
-    if ([401, 403, 409].includes(error.status)) throw error;
-    // Older API releases or a transient read failure can still accept the
-    // exact same chunk through the existing hash-checked upload endpoint.
-    return null;
-  }
 }
 
 function makeUploadId() {
@@ -428,8 +364,11 @@ export async function getUploadReceipt(moduleId, requestId, token = getApiToken(
 export async function uploadTrainingResource({ moduleId, file, type, title, sectionId = null, durationMinutes = null, requiredMinutes = null, uploadId = null, onReference = () => {}, onProgress = () => {}, onStatus = () => {}, onTransfer = () => {}, signal }) {
   assertTransferActive(signal);
   if (!file) throw new Error("Choose a file before uploading.");
-  if (!Number.isFinite(file.size) || file.size < 1 || file.size > 2147483648) throw new Error("Choose a non-empty file no larger than 2048 MB.");
   const isVideo = type === "video";
+  const maxBytes = isVideo ? MAX_VIDEO_BYTES : 2147483648;
+  if (!Number.isFinite(file.size) || file.size < 1 || file.size > maxBytes) {
+    throw new Error(isVideo ? "Choose a non-empty video no larger than 1 GiB (1024 MiB)." : "Choose a non-empty file no larger than 2048 MB.");
+  }
   if (isVideo && (!Number.isInteger(Number(durationMinutes)) || Number(durationMinutes) < 1 || Number(durationMinutes) > 120)) {
     throw new Error("Enter the video duration in whole minutes (1–120; round up a shorter video).");
   }
@@ -440,11 +379,9 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
   const details = { type, title: title || file.name.replace(/\.[^.]+$/, ""), section_id: sectionId || "", duration_minutes: durationMinutes || "", required_minutes: requiredMinutes ?? "" };
   onReference(requestId);
   let finalRequestStarted = false;
-  let videoChunkSession = false;
-  const meter = isVideo ? videoTransferMeter(file.size, onProgress, onTransfer) : null;
   try {
-    // A previous final response may have been lost after committing the video.
-    // Read the existing receipt before resending any bytes on an explicit resume.
+    // Explicit video retries always reconcile first and then retransmit the
+    // original full file once. No new video uses the legacy chunk endpoints.
     if (isVideo && uploadId) {
       onStatus({ phase: "checking" });
       let recovered;
@@ -457,11 +394,7 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
       }
     }
     let response;
-    // Preserve the original 5 MiB boundaries for every resumed reference.
-    // This also handles sessions created before the new direct-upload policy.
-    const directLimit = isVideo ? (uploadId ? VIDEO_CHUNK_SIZE : VIDEO_DIRECT_LIMIT) : 8 * 1024 * 1024;
-    let needsChunks = file.size > directLimit;
-    if (!needsChunks) {
+    if (isVideo || file.size <= 8 * 1024 * 1024) {
       assertTransferActive(signal);
       onStatus({ phase: "uploading" });
       const form = new FormData();
@@ -469,114 +402,46 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
       form.append("upload_id", requestId);
       if (isVideo) form.append("file_size", String(file.size));
       form.append("file", file, file.name);
+      const meter = isVideo ? videoTransferMeter(file.size, onProgress, onTransfer) : null;
+      if (isVideo) onTransfer({ loadedBytes: 0, totalBytes: file.size, bytesPerSecond: null, remainingSeconds: null });
       finalRequestStarted = true;
-      try {
-        response = await xhrRequest('admin/training-modules/' + moduleId + '/resources/upload', form, (loaded, total) => {
-          if (isVideo) {
-            meter.report(0, Math.min(file.size, Math.floor(file.size * loaded / total)), true);
-            if (loaded >= total) onStatus({ phase: "finalizing" });
-          } else onProgress(Math.min(99, Math.round((loaded / total) * 100)));
-        }, token, requestId, { signal, timeoutMs: isVideo ? Math.min(600000, Math.max(300000, Math.ceil(file.size / 65536 * 1000) + 60000)) : 120000 });
-      } catch (error) {
-        // Only a definite size rejection can switch transport automatically.
-        // Check the same receipt first, and never replay a timeout or a 5xx.
-        if (!isVideo || uploadId || file.size <= VIDEO_CHUNK_SIZE || error.status !== 413) throw error;
-        onStatus({ phase: "checking" });
-        let saved;
-        try { saved = await getUploadReceipt(moduleId, requestId, token); }
-        catch (receiptError) { receiptError.uploadOutcome = "uncertain"; throw receiptError; }
-        if (saved) {
-          onProgress(100); onStatus({ phase: "complete" }); return saved;
-        }
-        assertTransferActive(signal);
-        finalRequestStarted = false;
-        meter.reset();
-        needsChunks = true;
-      }
-    }
-    if (needsChunks) {
-      const chunkSize = VIDEO_CHUNK_SIZE;
-      const totalChunks = Math.ceil(file.size / chunkSize);
-      videoChunkSession = isVideo;
-      let checkExisting = isVideo && Boolean(uploadId);
-      // Two in-flight requests overlap network latency for fresh large videos.
-      // The server still serializes writes for a given upload ID. Keep resumed
-      // uploads sequential so a conflicting checkpoint is detected immediately.
-      const concurrency = isVideo && !uploadId && totalChunks >= 3 ? 2 : 1;
-      const transferController = new AbortController();
-      const cancelTransfer = () => transferController.abort();
-      if (signal?.aborted) cancelTransfer();
-      else signal?.addEventListener("abort", cancelTransfer, { once: true });
-      let nextIndex = 0;
-      let confirmed = 0;
-      let firstFailure = null;
-      async function uploadChunk(index) {
+      response = await xhrRequest('admin/training-modules/' + moduleId + '/resources/upload', form, (loaded, total) => {
+        if (isVideo) {
+          meter(loaded, total);
+          if (loaded >= total) onStatus({ phase: "finalizing" });
+        } else if (total > 0) onProgress(Math.min(99, Math.round((loaded / total) * 100)));
+      }, token, requestId, { signal, directVideo: isVideo });
+    } else {
+      // Keep the established PDF/image upload protocol unchanged.
+      const totalChunks = Math.ceil(file.size / DOCUMENT_CHUNK_BYTES);
+      for (let index = 0; index < totalChunks; index += 1) {
         assertUploadSession(token);
-        assertTransferActive(transferController.signal);
-        const start = index * chunkSize;
-        const chunk = file.slice(start, Math.min(file.size, start + chunkSize), file.type || "application/octet-stream");
-        if (checkExisting) {
-          onStatus({ phase: "checkingChunk", chunk: index + 1, total: totalChunks });
-          const checkpoint = await checkVideoChunk(chunk, index, totalChunks, requestId, token);
-          assertTransferActive(transferController.signal);
-          if (checkpoint === true) {
-            confirmed += 1;
-            meter.report(index, chunk.size);
-            return;
-          }
-          if (checkpoint === null) checkExisting = false;
-        }
+        assertTransferActive(signal);
+        const start = index * DOCUMENT_CHUNK_BYTES;
+        const chunk = file.slice(start, Math.min(file.size, start + DOCUMENT_CHUNK_BYTES), file.type || "application/octet-stream");
         const form = new FormData();
         form.append("upload_id", requestId);
         form.append("chunk_index", String(index));
         form.append("total_chunks", String(totalChunks));
-        form.append("file", chunk, 'upload.part');
-        if (isVideo) form.append("chunk_bytes", String(chunk.size));
-        onStatus({ phase: "uploading", chunk: index + 1, total: totalChunks, confirmed, concurrency });
-        const reportChunk = (loaded, total) => {
-          if (isVideo) meter.report(index, Math.min(chunk.size, total > 0 ? Math.floor(chunk.size * loaded / total) : loaded), true);
-          else onProgress(Math.min(99, Math.round(((start + Math.min(chunk.size, loaded)) / file.size) * 100)));
-        };
-        const acknowledged = isVideo
-          ? await sendVideoChunk(form, reportChunk, token, requestId, index, totalChunks, onStatus, transferController.signal)
-          : await xhrRequest("admin/uploads/chunk", form, reportChunk, token, requestId, { signal: transferController.signal });
-        if (acknowledged.stored !== true || acknowledged.upload_id !== requestId || acknowledged.chunk_index !== index) {
+        form.append("file", chunk, "upload.part");
+        onStatus({ phase: "uploading", chunk: index + 1, total: totalChunks });
+        const ack = await xhrRequest("admin/uploads/chunk", form, loaded => onProgress(Math.min(99, Math.round(((start + Math.min(chunk.size, loaded)) / file.size) * 100))), token, requestId, { signal });
+        if (ack.stored !== true || ack.upload_id !== requestId || ack.chunk_index !== index) {
           const error = new Error("The server did not confirm an upload chunk. Check the upload reference before trying again.");
           error.uploadOutcome = "incomplete";
           throw error;
         }
-        confirmed += 1;
-        if (isVideo) meter.report(index, chunk.size);
-        onStatus({ phase: "uploading", chunk: index + 1, total: totalChunks, confirmed, concurrency });
       }
-      async function worker() {
-        while (!firstFailure && nextIndex < totalChunks) {
-          const index = nextIndex++;
-          try { await uploadChunk(index); }
-          catch (error) {
-            if (!firstFailure) { firstFailure = error; transferController.abort(); }
-          }
-        }
-      }
-      try {
-        await Promise.all(Array.from({ length: concurrency }, () => worker()));
-      } finally {
-        signal?.removeEventListener("abort", cancelTransfer);
-      }
-      if (firstFailure) throw firstFailure;
       assertUploadSession(token);
       assertTransferActive(signal);
-      if (confirmed !== totalChunks) throw new Error("One or more chunks were not confirmed. Resume the same upload.");
       onStatus({ phase: "finalizing" });
       finalRequestStarted = true;
-      // Once finalization starts it is not safe to cancel or replay the write.
       response = await apiRequest("admin/uploads/complete", {
-        method: "POST", auth: token, timeoutMs: isVideo ? 300000 : 120000,
+        method: "POST", auth: token, timeoutMs: 120000,
         headers: { "X-Request-ID": requestId },
         body: {
           upload_id: requestId, total_chunks: totalChunks, file_name: file.name,
           module_id: moduleId, type, title: details.title,
-          ...(isVideo ? { file_size: file.size } : {}),
           ...(sectionId ? { section_id: sectionId } : {}),
           ...(durationMinutes ? { duration_minutes: durationMinutes } : {}),
           ...(requiredMinutes != null ? { required_minutes: requiredMinutes } : {}),
@@ -585,12 +450,12 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
     }
     assertUploadSession(token);
     const resource = uploadedResource(response);
-    // Older API responses are compatible, but any supplied module ID must match.
     if (resource.module_id != null && Number(resource.module_id) !== Number(moduleId)) {
       const error = new Error("The upload response belongs to a different module.");
       error.status = 502;
       throw error;
     }
+    if (isVideo) onTransfer({ loadedBytes: file.size, totalBytes: file.size, bytesPerSecond: null, remainingSeconds: null });
     onProgress(100);
     onStatus({ phase: "complete" });
     return resource;
@@ -599,7 +464,6 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
     const sameSession = getApiToken() === token;
     const uncertain = error.uploadOutcome === "uncertain" && (finalRequestStarted || isVideo && Boolean(uploadId)) || finalRequestStarted && (!error.status || error.status >= 500 || [408, 401].includes(error.status));
     if (uncertain && sameSession) {
-      // Read-only reconciliation: never automatically repeat the final mutation.
       onStatus({ phase: "checking" });
       for (let check = 0; check < (isVideo && finalRequestStarted ? 2 : 1); check += 1) {
         try {
@@ -616,7 +480,7 @@ export async function uploadTrainingResource({ moduleId, file, type, title, sect
       }
     }
     if (uncertain || !sameSession) error.uploadOutcome = "uncertain";
-    else if (!finalRequestStarted && (error.uploadOutcome !== "rejected" || error.status >= 500 || videoChunkSession || isVideo && Boolean(uploadId))) error.uploadOutcome = "incomplete";
+    else if (!finalRequestStarted && (error.uploadOutcome !== "rejected" || error.status >= 500 || isVideo && Boolean(uploadId))) error.uploadOutcome = "incomplete";
     else if (error.status === 409) error.uploadOutcome = "uncertain";
     else error.uploadOutcome = "rejected";
     throw error;

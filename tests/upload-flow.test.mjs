@@ -178,144 +178,105 @@ function videoFile(size = 9 * 1024 * 1024) {
   return new File([new Uint8Array(size)], 'training-video.mp4', { type: 'video/mp4' });
 }
 
-function acknowledge(xhr) {
-  xhr.finish(200, { stored: true, upload_id: xhr.body.get('upload_id'), chunk_index: Number(xhr.body.get('chunk_index')) });
-}
-
-test('a large video retries only the interrupted chunk with the same reference and exact bytes', async () => {
-  const phases = [];
-  const progress = [];
-  const client = setup({ respond: (xhr, count) => count === 1 ? xhr.finish(502, '<html>Transient proxy failure</html>') : acknowledge(xhr) });
-  const result = await client.uploadTrainingResource({ moduleId: 7, file: videoFile(), type: 'video', durationMinutes: 2, onStatus: status => phases.push(status.phase), onProgress: value => progress.push(value) });
-  assert.equal(result.id, 91);
-  assert.equal(client.requests.length, 3);
-  assert.deepEqual(client.requests.map(xhr => xhr.body.get('chunk_index')), ['0','0','1']);
-  assert.equal(new Set(client.requests.map(xhr => xhr.body.get('upload_id'))).size, 1);
-  assert.equal(client.requests[0].body, client.requests[1].body);
-  assert.equal(client.requests[0].body.get('chunk_bytes'), String(5 * 1024 * 1024));
-  assert.equal(client.completions.length, 1);
-  assert.equal(client.completions[0].options.body.file_size, 9 * 1024 * 1024);
-  assert.equal(client.completions[0].options.body.duration_minutes, 2);
-  assert.ok(phases.includes('retrying') && phases.includes('finalizing'));
-  assert.equal(progress.at(-1), 100);
-  assert.ok(progress.includes(99));
+test('all video sizes up to 1 GiB select one direct multipart request, with no chunk calls', async () => {
+  // Size metadata fixture only: no 1 GiB allocation or live transfer in this unit test.
+  for (const size of [5, 25, 100, 250, 500, 1024].map(n => n * 1024 * 1024)) {
+    const client = setup({ respond: xhr => xhr.finish(201, { resource: { id: 91, module_id: 7 } }) });
+    const input = videoFile(24);
+    Object.defineProperty(input, 'size', { value: size });
+    const result = await client.uploadTrainingResource({ moduleId: 7, sectionId: 8, file: input, type: 'video', durationMinutes: 2 });
+    assert.equal(result.id, 91);
+    assert.equal(client.requests.length, 1);
+    assert.match(client.requests[0].url, /resources\/upload$/);
+    assert.equal(client.requests[0].body.get('file_size'), String(size));
+    assert.equal(client.requests[0].body.get('section_id'), '8');
+    assert.equal(client.requests[0].body.get('chunk_index'), null);
+    assert.equal(client.completions.length, 0);
+    assert.equal(client.checkpoints.length, 0);
+    assert.equal(client.requests[0].timeout, 0);
+  }
 });
 
-test('a video resume checks the completed receipt before sending any bytes', async () => {
+test('production video requests go directly to the trusted Laravel origin', async () => {
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: { origin: 'https://zameendost.online' } });
+  try {
+    const client = setup({ respond: xhr => xhr.finish(201, { resource: { id: 91, module_id: 7 } }) });
+    await client.uploadTrainingResource({ moduleId: 7, file: videoFile(24), type: 'video', durationMinutes: 1 });
+    assert.equal(client.requests[0].url, 'https://api.zameendost.online/api/admin/training-modules/7/resources/upload');
+    assert.equal(client.requests[0].headers.Authorization, 'Bearer upload-owner-token');
+  } finally {
+    if (originalLocation) Object.defineProperty(globalThis, 'location', originalLocation);
+    else delete globalThis.location;
+  }
+});
+
+test('a video retry checks the receipt before sending bytes', async () => {
   const client = setup({ respond: () => assert.fail('Completed video must not be uploaded again'), receipt: () => ({ resource: { id: 98, module_id: 7, type: 'video' } }) });
   const result = await client.uploadTrainingResource({ moduleId: 7, file: videoFile(), type: 'video', durationMinutes: 2, uploadId: '36a3b169-3953-443d-829f-9f42b389cf3c' });
   assert.equal(result.id, 98);
   assert.equal(client.requests.length, 0);
-  assert.equal(client.completions.length, 0);
   assert.equal(client.receipts.length, 1);
 });
 
-test('video resume skips only server-verified chunks and uploads missing bytes', async () => {
+test('an unfinished legacy video reference retransmits the whole original file without collecting chunks', async () => {
   const reference = '36a3b169-3953-443d-829f-9f42b389cf3c';
-  const client = setup({ respond: acknowledge, checkpoint: (path, options) => {
-    const url = new URL(path, 'https://local.test');
-    const index = Number(url.pathname.split('/').pop());
-    assert.match(url.searchParams.get('sha256'), /^[a-f0-9]{64}$/);
-    assert.equal(options.auth, 'upload-owner-token');
-    return { upload_id: reference, chunk_index: index, stored: index === 0 };
-  } });
+  const client = setup({ respond: xhr => xhr.finish(201, { resource: { id: 91, module_id: 7 } }) });
   const result = await client.uploadTrainingResource({ moduleId: 7, file: videoFile(), type: 'video', durationMinutes: 2, uploadId: reference });
   assert.equal(result.id, 91);
-  assert.equal(client.checkpoints.length, 2);
+  assert.equal(client.receipts.length, 1);
   assert.equal(client.requests.length, 1);
-  assert.equal(client.requests[0].body.get('chunk_index'), '1');
-  assert.equal(client.completions.length, 1);
-});
-
-test('a mismatched resume chunk stops without overwriting it or finalizing the upload', async () => {
-  const client = setup({ respond: () => assert.fail('Conflicting chunk must not be overwritten'), checkpoint: () => { throw Object.assign(new Error('Select the original file'), { status: 409 }); } });
-  await assert.rejects(client.uploadTrainingResource({ moduleId: 7, file: videoFile(), type: 'video', durationMinutes: 2, uploadId: '36a3b169-3953-443d-829f-9f42b389cf3c' }), error => error.status === 409);
-  assert.equal(client.requests.length, 0);
+  assert.equal(client.requests[0].body.get('upload_id'), reference);
+  assert.equal(client.checkpoints.length, 0);
   assert.equal(client.completions.length, 0);
 });
 
-test('a rejected video chunk is not retried for a size limit or authorization failure', async () => {
-  for (const status of [413,403]) {
-    const client = setup({ respond: xhr => xhr.finish(status, { message: 'Request rejected' }) });
-    await assert.rejects(client.uploadTrainingResource({ moduleId: 7, file: videoFile(), type: 'video', durationMinutes: 1 }), error => error.status === status && error.uploadOutcome === 'incomplete');
+test('a direct size limit or authorization rejection never silently falls back to chunks', async () => {
+  for (const status of [413, 403]) {
+    const client = setup({ respond: xhr => xhr.finish(status, '<html>Host rejected request</html>') });
+    await assert.rejects(client.uploadTrainingResource({ moduleId: 7, file: videoFile(), type: 'video', durationMinutes: 1 }), error => error.status === status);
     assert.equal(client.requests.length, 1);
     assert.equal(client.completions.length, 0);
   }
 });
 
-test('a lost video finalization response is reconciled without duplicate final writes', async () => {
+test('a lost video response checks the committed receipt without a duplicate upload', async () => {
   let reads = 0;
-  const client = setup({ respond: acknowledge, complete: () => { throw Object.assign(new Error('Final response lost'), { status: 0 }); }, receipt: () => {
+  const client = setup({ respond: xhr => xhr.finish(502, '<html>Lost response</html>'), receipt: () => {
     if (++reads === 1) throw Object.assign(new Error('Receipt not visible yet'), { status: 404 });
     return { resource: { id: 92, module_id: 7, type: 'video' } };
   } });
   const result = await client.uploadTrainingResource({ moduleId: 7, file: videoFile(), type: 'video', durationMinutes: 2 });
   assert.equal(result.id, 92);
-  assert.equal(client.requests.length, 2);
-  assert.equal(client.completions.length, 1);
+  assert.equal(client.requests.length, 1);
+  assert.equal(client.completions.length, 0);
   assert.equal(client.receipts.length, 2);
 });
 
-test('an invalid video duration or file extension is rejected before upload', async () => {
+test('invalid video size, duration or extension is rejected before upload', async () => {
   const client = setup({ respond: () => assert.fail('Invalid video must not be sent') });
+  const tooBig = videoFile(24);
+  Object.defineProperty(tooBig, 'size', { value: 1073741825 });
+  await assert.rejects(client.uploadTrainingResource({ moduleId: 7, file: tooBig, type: 'video', durationMinutes: 1 }), /1 GiB/);
   await assert.rejects(client.uploadTrainingResource({ moduleId: 7, file: videoFile(200), type: 'video', durationMinutes: 0.5 }), /whole minutes/);
   await assert.rejects(client.uploadTrainingResource({ moduleId: 7, file: file(), type: 'video', durationMinutes: 2 }), /MP4/);
   assert.equal(client.requests.length, 0);
 });
 
-test('a fresh 6 MiB video goes directly to storage without chunk or completion requests', async () => {
-  const client = setup({ respond: xhr => xhr.finish(201, { resource: { id: 91, module_id: 7 } }) });
-  const result = await client.uploadTrainingResource({ moduleId: 7, file: videoFile(6 * 1024 * 1024), type: 'video', durationMinutes: 2 });
-  assert.equal(result.id, 91);
-  assert.equal(client.requests.length, 1);
-  assert.match(client.requests[0].url, /resources\/upload$/);
-  assert.equal(client.requests[0].body.get('file_size'), String(6 * 1024 * 1024));
-  assert.equal(client.completions.length, 0);
-});
-
-test('a definite direct size rejection checks the receipt and falls back using the same reference', async () => {
-  const client = setup({ respond: xhr => xhr.url.endsWith('/resources/upload') ? xhr.finish(413, '<html>Limit</html>') : acknowledge(xhr) });
-  const result = await client.uploadTrainingResource({ moduleId: 7, file: videoFile(6 * 1024 * 1024), type: 'video', durationMinutes: 2 });
-  assert.equal(result.id, 91);
-  assert.equal(client.requests.length, 3);
-  assert.equal(client.receipts.length, 1);
-  assert.equal(new Set(client.requests.map(xhr => xhr.body.get('upload_id'))).size, 1);
-  assert.equal(client.completions.length, 1);
-});
-
-test('a direct video with an ambiguous response never falls back to another write', async () => {
-  const client = setup({ respond: xhr => xhr.finish(502, '<html>Unknown outcome</html>') });
-  await assert.rejects(client.uploadTrainingResource({ moduleId: 7, file: videoFile(6 * 1024 * 1024), type: 'video', durationMinutes: 2 }), error => error.uploadOutcome === 'uncertain');
-  assert.equal(client.requests.length, 1);
-  assert.equal(client.completions.length, 0);
-});
-
-test('large new video transfers at most two chunks at once and finalizes only once after all are acknowledged', async () => {
-  let active = 0;
-  let peak = 0;
-  let confirmed = 0;
-  const progress = [];
-  const transfer = [];
+test('video progress cannot reach 100 before a saved response', async () => {
+  const values = [], phases = [];
   const client = setup({ respond: xhr => {
-    active += 1; peak = Math.max(peak, active);
-    const index = Number(xhr.body.get('chunk_index'));
-    setTimeout(() => { active -= 1; confirmed += 1; acknowledge(xhr); }, index % 2 ? 5 : 15);
-  }, complete: () => {
-    assert.equal(confirmed, 4);
-    return { resource: { id: 91, module_id: 7 } };
+    xhr.upload.onprogress({ lengthComputable: true, loaded: 50, total: 100 });
+    xhr.upload.onprogress({ lengthComputable: true, loaded: 100, total: 100 });
+    assert.equal(values.includes(100), false);
+    xhr.finish(201, { resource: { id: 91, module_id: 7 } });
   } });
-  const result = await client.uploadTrainingResource({ moduleId: 7, file: videoFile(20 * 1024 * 1024), type: 'video', durationMinutes: 2,
-    onProgress: value => progress.push(value), onTransfer: value => transfer.push(value) });
-  assert.equal(result.id, 91);
-  assert.equal(peak, 2);
-  assert.equal(client.requests.length, 4);
-  assert.equal(client.completions.length, 1);
-  assert.equal(transfer.at(-1).loadedBytes, 20 * 1024 * 1024);
-  assert.equal(progress.at(-1), 100);
-  assert.equal(progress.filter(n => n === 100).length, 1);
+  await client.uploadTrainingResource({ moduleId: 7, file: videoFile(100), type: 'video', durationMinutes: 2, onProgress: value => values.push(value), onStatus: status => phases.push(status.phase) });
+  assert.deepEqual(values, [50, 99, 100]);
+  assert.ok(phases.includes('finalizing'));
 });
 
-test('cancelling a video transfer preserves its reference and does not finalize', async () => {
+test('cancelling a direct transfer preserves the reference and never starts a second write', async () => {
   const controller = new AbortController();
   const client = setup({ respond: xhr => { xhr.abort = () => xhr.onabort(); controller.abort(); } });
   let reference;

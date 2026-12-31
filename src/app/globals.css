@@ -300,3 +300,21 @@ main h1, main h2, main h3, main p, main td, main th, main label { overflow-wrap:
   .zd-desktop-rail:hover .zd-nav-group-heading { opacity:1;height:28px;pointer-events:auto; }
 }
 @media (prefers-reduced-motion:reduce) { .zd-desktop-rail,.zd-nav-label,.zd-nav-group-items,.zd-nav-group-heading svg,.zd-drawer-layer,.zd-mobile-drawer,.zd-nav-item[aria-current="page"]::before { animation-duration:.01ms!important;transition-duration:.01ms!important; } }
+
+/* Sidebar motion is an overlay; the main page keeps its original rail gutter. */
+.zd-nav-item { transition: background-color 180ms ease, color 180ms ease, box-shadow 180ms ease; }
+.zd-nav-item > svg { transition: transform 180ms ease; }
+.zd-nav-item:focus-visible { outline: 2px solid var(--zd-blue); outline-offset: -2px; }
+@media (hover:hover) and (pointer:fine) {
+  .zd-nav-item:hover { background:color-mix(in srgb,var(--zd-blue) 10%,var(--zd-surface)); box-shadow:inset 3px 0 0 var(--zd-blue); }
+  .zd-nav-item:hover > svg { transform:scale(1.09); }
+  .zd-nav-item:hover .zd-nav-label { transform:translateX(2px); }
+  .zd-nav-group-heading:hover { color:var(--zd-blue); }
+}
+@media (prefers-reduced-motion:reduce) { .zd-nav-item,.zd-nav-item > svg { transition:none!important; } }
+
+@media (min-width:1024px) and (hover:hover) and (pointer:fine) {
+  .zd-desktop-rail.is-hovered { width:264px; box-shadow:12px 0 35px rgba(12,32,65,.15); }
+  .zd-desktop-rail.is-hovered .zd-nav-label { opacity:1; transform:none; }
+  .zd-desktop-rail.is-hovered .zd-nav-group-heading { opacity:1; height:28px; pointer-events:auto; }
+}
