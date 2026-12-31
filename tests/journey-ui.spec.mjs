@@ -38,11 +38,11 @@ for (const width of [390, 820, 1280]) {
       const drawer = page.locator('#admin-mobile-navigation');
       await expect(drawer).toBeVisible();
       await expect(trigger).toHaveAttribute('aria-expanded', 'true');
-      await drawer.getByRole('link', { name: 'Roles', exact: true }).click();
+      await drawer.getByRole('link', { name: 'Roles & permissions', exact: true }).click();
       await expect(drawer).toHaveCount(0);
     } else {
       await expect(page.locator('[aria-controls="admin-mobile-navigation"]')).toBeHidden();
-      await page.getByRole('navigation', { name: 'Admin navigation', exact: true }).getByRole('link', { name: 'Roles', exact: true }).click();
+      await page.getByRole('navigation', { name: 'Admin navigation', exact: true }).getByRole('link', { name: 'Roles & permissions', exact: true }).click();
     }
     await expect(page).toHaveURL(/\/admin\/roles$/);
     await expect(page.getByRole('heading', { name: 'Roles & Section Access', exact: true })).toBeVisible();
