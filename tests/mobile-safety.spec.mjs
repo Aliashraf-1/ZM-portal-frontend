@@ -171,3 +171,77 @@ test('mobile file form recovers a committed PDF after an HTML acknowledgement an
   expect(receipts).toBe(1);
   await noOverflow(page, 390);
 });
+
+test('desktop navigation rail expands by hover and contracts without shifting content', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile-webkit', 'Desktop pointer behavior is checked in Chromium.');
+  await mock(page, admin);
+  await page.setViewportSize({width:1280,height:900});
+  await page.goto('/admin');
+  await expect(page.getByRole('heading',{name:'Portal snapshot'})).toBeVisible();
+  const rail=page.locator('.zd-desktop-rail');
+  await page.mouse.move(900,200);
+  await expect.poll(async()=>Math.round((await rail.boundingBox()).width)).toBe(72);
+  const before=await page.locator('.zd-portal-content').boundingBox();
+  await rail.hover({position:{x:30,y:30}});
+  await expect.poll(async()=>Math.round((await rail.boundingBox()).width)).toBe(264);
+  await expect(rail.getByRole('link',{name:'Assessment management'})).toBeVisible();
+  expect((await page.locator('.zd-portal-content').boundingBox()).x).toBe(before.x);
+  await page.mouse.move(900,200);
+  await expect.poll(async()=>Math.round((await rail.boundingBox()).width)).toBe(72);
+});
+
+test('mobile drawer swipe, theme and role-restricted links work without exposing admin navigation',async({page})=>{
+  await mock(page);
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/training');
+  await expect(page.getByRole('heading',{name:'Training that moves with you.'})).toBeVisible();
+  const trigger=page.getByRole('button',{name:'Open navigation menu'});
+  await trigger.dispatchEvent('pointerdown',{pointerType:'touch',isPrimary:true,pointerId:7,clientX:15,clientY:28});
+  await trigger.dispatchEvent('pointerup',{pointerType:'touch',isPrimary:true,pointerId:7,clientX:110,clientY:31});
+  const drawer=page.locator('#zd-mobile-navigation');
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByRole('link',{name:'Assessment management'})).toHaveCount(0);
+  await expect(drawer.getByRole('link',{name:'My assessments'})).toBeVisible();
+  await drawer.dispatchEvent('pointerdown',{pointerType:'touch',isPrimary:true,pointerId:8,clientX:190,clientY:60});
+  await drawer.dispatchEvent('pointerup',{pointerType:'touch',isPrimary:true,pointerId:8,clientX:65,clientY:62});
+  await expect(drawer).toHaveCount(0);
+  await page.goto('/admin/assessments');
+  await expect(page).toHaveURL(/\/training$/);
+});
+
+test('standalone and in-training assessment workspaces read and create the same draft',async({page})=>{
+  let created=null, writes=0;
+  await mock(page,admin,async(route,path)=>{
+    if(path==='/api/admin/training-modules'){
+      await route.fulfill({json:{modules:[{id:42,title:course.title,is_active:true}]}});
+      return true;
+    }
+    if(path==='/api/admin/training-modules/42/test'){
+      if(route.request().method()==='POST'){
+        writes++;
+        const body=route.request().postDataJSON();
+        expect(body.is_published).toBe(false);
+        expect(body.duration_minutes).toBe(15);
+        expect(body.max_attempts).toBe(2);
+        created={id:88,module_id:42,placement_type:'module',title:body.title,description:'',is_published:false,pass_percentage:70,answer_lock_mode:'changeable',duration_minutes:15,max_attempts:2,questions:[]};
+        await route.fulfill({status:201,json:{test:created}});
+      }else await route.fulfill({json:{tests:created?[created]:[],test:null}});
+      return true;
+    }
+    return false;
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/admin/assessments');
+  await page.getByLabel('Associated training module').selectOption('42');
+  await page.getByRole('link',{name:'Manual assessments & results'}).click();
+  await expect(page.getByRole('tab',{name:'Test Section'})).toHaveAttribute('aria-selected','true');
+  await page.getByLabel('Test title',{exact:true}).fill('Shared assessment draft');
+  await page.getByLabel('Duration (minutes, optional)').fill('15');
+  await page.getByLabel('Attempt limit (optional)').fill('2');
+  await page.getByRole('button',{name:'Create test',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Shared assessment draft Draft'})).toBeVisible();
+  await page.goto('/admin/trainings/42');
+  await page.getByRole('tab',{name:'Test Section'}).click();
+  await expect(page.getByRole('heading',{name:'Shared assessment draft Draft'})).toBeVisible();
+  expect(writes).toBe(1);
+});
