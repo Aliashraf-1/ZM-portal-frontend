@@ -29,11 +29,12 @@ export default function RootLayout({ children }) {
       </head>
       <body className="min-h-screen antialiased">
         <AuthBootstrap />
-        <Navbar />
+        <Navbar>
         <main>{children}</main>
         <footer className="border-t border-slate-200/70 bg-white/45 px-4 py-7 text-center text-xs text-slate-500">
           © {new Date().getFullYear()} Zameen Dost · Real estate, done with care.
         </footer>
+        </Navbar>
       </body>
     </html>
   );
