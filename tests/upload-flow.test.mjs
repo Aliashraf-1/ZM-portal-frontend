@@ -67,6 +67,7 @@ test('a 200 HTML upload response is rejected before reporting completion', async
     (error) => error.status === 502 && /unexpected.*upload response/i.test(error.message));
   assert.equal(progress.includes(100), false);
   assert.equal(client.requests.length, 1);
+  assert.equal(client.requests[0].url, '/portal-upload?path=' + encodeURIComponent('admin/training-modules/1/resources/upload'));
 });
 
 test('a host upload size limit has a clear error without leaking its HTML page', async () => {
@@ -118,6 +119,7 @@ test('a successful chunked upload preserves its owner and reports completion aft
   assert.equal(client.requests.length, 2);
   assert.equal(client.completions.length, 1);
   assert.equal(client.completions[0].options.auth, 'upload-owner-token');
+  assert.equal(client.completions[0].options.uploadTransport, true);
   assert.equal(client.completions[0].options.body.module_id, 7);
   assert.equal(client.completions[0].options.body.section_id, 8);
   assert.deepEqual(progress, [100]);
@@ -145,6 +147,7 @@ test('a lost successful response recovers the exact persisted resource without a
   assert.match(ref, /^[0-9a-f-]{36}$/i);
   assert.ok(client.receipts[0].path.endsWith('/' + ref));
   assert.equal(client.receipts[0].options.auth, 'upload-owner-token');
+  assert.equal(client.receipts[0].options.uploadTransport, true);
   assert.deepEqual(progress, [100]);
 });
 
