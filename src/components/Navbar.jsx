@@ -40,8 +40,8 @@ function groupsFor(user) {
 function currentLink(href, pathname, hash) {
   const [route, anchor] = href.split("#");
   if (anchor) return pathname === route && hash === "#" + anchor;
-  if (route === "/admin/assessments/ai") return pathname === route;
-  if (route === "/admin/assessments") return pathname === route || (pathname.startsWith(route + "/") && pathname !== route + "/ai");
+  if (route === "/admin/assessments/ai") return pathname === route || (/^\\/admin\\/assessments\\/[^/]+\\/ai$/.test(pathname));
+  if (route === "/admin/assessments") return pathname === route || (pathname.startsWith(route + "/") && !pathname.endsWith("/ai"));
   if (route === "/" || route === "/admin") return pathname === route && !hash;
   return (pathname === route && !hash) || pathname.startsWith(route + "/");
 }
