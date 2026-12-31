@@ -1,8 +1,9 @@
 import { apiRequest, getApiToken } from "@/lib/api";
 
 export async function getTrainingCourses() {
-  const response = await apiRequest("training/courses");
-  return response.courses || [];
+  const response = await apiRequest("training/courses", { moduleReadRecovery: true });
+  if (!Array.isArray(response?.courses)) throw new Error("The service did not return a valid training list. Please retry.");
+  return response.courses;
 }
 
 export async function getTrainingCourse(slug) {
@@ -119,8 +120,9 @@ function normalizeLegacyCourse(course, quiz = null) {
 }
 
 export async function getAdminModules() {
-  const response = await apiRequest("admin/training-modules");
-  return response.modules || [];
+  const response = await apiRequest("admin/training-modules", { moduleReadRecovery: true });
+  if (!Array.isArray(response?.modules)) throw new Error("The service did not return a valid training module list. Retry loading; existing modules have not been changed.");
+  return response.modules;
 }
 
 export async function getAdminModule(identifier) {
