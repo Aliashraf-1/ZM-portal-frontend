@@ -40,6 +40,7 @@ export async function apiRequest(path, options = {}) {
     timeoutMs = 30000,
     signal,
     moduleReadRecovery = false,
+    uploadTransport = false,
     ...fetchOptions
   } = options;
   const headers = { Accept: "application/json", ...extraHeaders };
@@ -65,9 +66,10 @@ export async function apiRequest(path, options = {}) {
   let response;
   let raw;
   const normalizedPath = String(path).replace(/^\/+/, "");
-  const recoveryEligible = moduleReadRecovery && method.toUpperCase() === "GET" && Boolean(token);
+  const recoveryEligible = !uploadTransport && moduleReadRecovery && method.toUpperCase() === "GET" && Boolean(token);
+  const url = uploadTransport ? `/portal-upload?path=${encodeURIComponent(normalizedPath)}` : `${API_ROOT}/${normalizedPath}`;
   try {
-    response = await fetch(`${API_ROOT}/${normalizedPath}`, {
+    response = await fetch(url, {
       method,
       headers,
       body: requestBody,
@@ -104,6 +106,11 @@ export async function apiRequest(path, options = {}) {
   if (raw) {
     try { payload = JSON.parse(raw); } catch { /* Never show a proxy's HTML error page as a form message. */ }
   }
+  if (uploadTransport && response.status === 404 && (!payload || typeof payload.message !== "string" || response.headers.get("X-ZD-Upload-Transport") !== "relay-v1")) {
+    const error = new Error("The upload transport is not available. Do not start a new upload until the saved reference has been checked.");
+    error.status = 502;
+    throw error;
+  }
   if (!response.ok) {
     const validationMessage = payload?.errors && typeof payload.errors === "object"
       ? Object.values(payload.errors).flat().find((value) => typeof value === "string")
@@ -122,7 +129,7 @@ export async function apiRequest(path, options = {}) {
     throw error;
   }
   if (response.status !== 204 && (payload === null || typeof payload !== "object" || Array.isArray(payload))) {
-    const error = new Error("The service returned an unexpected response. Please try again shortly.");
+    const error = new Error(uploadTransport ? "The upload transport returned an unexpected response (HTTP " + response.status + "). Check the saved upload before resuming." : "The service returned an unexpected response. Please try again shortly.");
     error.status = 502;
     error.httpStatus = response.status;
     error.responseKind = !raw ? "empty" : /^\s*</.test(raw) ? "html" : "invalid-json";
