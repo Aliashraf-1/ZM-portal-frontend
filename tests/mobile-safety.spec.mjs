@@ -239,9 +239,11 @@ test('standalone and in-training assessment workspaces read and create the same 
   await page.getByLabel('Duration (minutes, optional)').fill('15');
   await page.getByLabel('Attempt limit (optional)').fill('2');
   await page.getByRole('button',{name:'Create test',exact:true}).click();
-  await expect(page.getByRole('heading',{name:'Shared assessment draft Draft'})).toBeVisible();
+  await expect(page.getByText('Test created. Add questions below.',{exact:true})).toBeVisible();
+  expect(writes).toBe(1);
+  await expect(page.getByRole('heading',{name:/Shared assessment draft/})).toContainText('Draft');
   await page.goto('/admin/trainings/42');
   await page.getByRole('tab',{name:'Test Section'}).click();
-  await expect(page.getByRole('heading',{name:'Shared assessment draft Draft'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:/Shared assessment draft/})).toContainText('Draft');
   expect(writes).toBe(1);
 });
