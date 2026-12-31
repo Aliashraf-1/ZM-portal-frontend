@@ -6,6 +6,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { Activity, BookOpen, ChartNoAxesCombined, ChevronDown, ClipboardList, GraduationCap, Home, LayoutDashboard, LogIn, LogOut, Menu, Moon, Settings, ShieldCheck, Sparkles, Sun, UserRound, UsersRound, X } from "lucide-react";
 import { getCurrentUser, logout } from "@/lib/auth";
 import { useTheme } from "@/lib/theme";
+import NotificationBell from "@/components/NotificationBell";
+import { Bell } from "lucide-react";
 
 const adminGroups = [
   { title: "Workspace", items: [
@@ -133,6 +135,7 @@ export default function Navbar({ children }) {
     </div>)}
     <div className="zd-nav-group">
       <p className="zd-nav-group-heading">Preferences</p>
+      {user && renderLink(["/notifications", "Notifications", Bell], mobile)}
       {user && renderLink(["/profile", "Profile & settings", Settings], mobile)}
       <button type="button" className="zd-nav-item" onClick={toggleTheme} aria-label={isDark ? "Switch to light theme" : "Switch to dark theme"} title={isDark ? "Light theme" : "Dark theme"} suppressHydrationWarning>{isDark ? <Sun size={21} aria-hidden="true"/> : <Moon size={21} aria-hidden="true"/>}<span className="zd-nav-label" suppressHydrationWarning>{isDark ? "Light theme" : "Dark theme"}</span></button>
       {user ? <button type="button" className="zd-nav-item" onClick={signOut} aria-label="Log out" title="Log out"><LogOut size={21} aria-hidden="true"/><span className="zd-nav-label">Log out</span></button> : <>{renderLink(["/login", "Log in", LogIn], mobile)}{renderLink(["/signup", "Sign up", UserRound], mobile)}</>}
@@ -147,6 +150,7 @@ export default function Navbar({ children }) {
         <span className="truncate text-base font-extrabold tracking-tight sm:text-lg">Zameen <span className="text-blue-700 dark:text-blue-400">Dost</span></span>
       </Link>
       <span className="ml-auto hidden truncate text-xs font-semibold text-slate-500 sm:block">{user?.role === "admin" ? "Admin workspace" : user ? "Learning workspace" : "Learning portal"}</span>
+      {user&&<NotificationBell key={user.id} user={user}/>} 
     </header>
     <aside className={"zd-desktop-rail" + (railHovered ? " is-hovered" : "")} aria-label="Workspace sidebar" onPointerEnter={event => { if (event.pointerType === "mouse") setRailHovered(true); }} onPointerLeave={() => setRailHovered(false)}>
       <div className="zd-rail-top"><div className="zd-nav-item" aria-hidden="true"><Menu size={21}/><span className="zd-nav-label">Workspace</span></div></div>

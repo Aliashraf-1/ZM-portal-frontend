@@ -17,6 +17,52 @@ const secondary = "min-h-11 rounded-xl border border-slate-300 px-4 py-2.5 text-
 function Field({ label, children, wide = false }) { return <label className={"block min-w-0 " + (wide ? "sm:col-span-2" : "")}><span className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">{label}</span>{children}</label>; }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function VideoSourceAnalysis({ resource }) {
+  const [job,setJob]=useState(null);
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState("");
+  const [consent,setConsent]=useState(false);
+  const epoch=useRef(0);
+  useEffect(()=>()=>{epoch.current++;},[]);
+  async function runAnalysis(process){
+    if(busy)return;
+    const token=getApiToken(),attempt=++epoch.current;
+    const valid=()=>epoch.current===attempt&&getApiToken()===token;
+    const url="admin/training-resources/"+resource.id+"/video-analysis";
+    setBusy(true);setMessage("");
+    try{
+      const response=process?await apiRequest(url,{method:"POST",auth:token,body:{consent:true}}):await apiRequest(url,{auth:token});
+      if(!valid())return;
+      let next=response.job;setJob(next);
+      if(!next){setMessage("No saved analysis yet.");return;}
+      if(process)while(valid()&&next.status!=="complete"){
+        const result=await apiRequest(url+"/step",{method:"POST",auth:token,timeoutMs:210000});
+        if(!valid())return;
+        next=result.job;
+        if(!next)throw new Error("The video analysis response was incomplete.");
+        setJob(next);
+        if(next.status==="running"){setMessage("A step is already running. Check saved progress before resuming.");break;}
+        if(next.status==="paused")break;
+        if(next.status!=="complete")await sleep(500);
+      }
+      if(valid()&&next.status==="complete")setMessage("Saved transcript and lesson objectives are ready for AI question generation. Leave the manual transcript blank to use this source.");
+    }catch(cause){
+      if(valid()){
+        if(cause.payload?.job)setJob(cause.payload.job);
+        setMessage(cause.message||"Analysis stopped. Check saved progress before retrying.");
+      }
+    }finally{if(valid())setBusy(false);}
+  }
+  return <div className="mb-2 space-y-2 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+    <p className="text-xs font-bold">Automatic captions and lesson analysis</p>
+    <p className="text-xs text-slate-500">Extracts available subtitles, or transcribes speech using the configured AI service. Video processing occurs after upload; the original video is not modified.</p>
+    <label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={consent} onChange={(e)=>setConsent(e.target.checked)}/> I approve sending this lesson’s extracted audio or text (and configured sampled frames) to the AI provider.</label>
+    <div className="flex flex-wrap gap-2"><button type="button" className={secondary} disabled={busy||!consent} onClick={()=>runAnalysis(true)}>{busy?"Analyzing…":job?.status==="paused"?"Resume analysis":"Analyze video"}</button><button type="button" className={secondary} disabled={busy} onClick={()=>runAnalysis(false)}>Check saved analysis</button>{busy&&<button type="button" className={secondary} onClick={()=>{epoch.current++;setBusy(false);setMessage("Paused after the current server step. Check saved progress before resuming.");}}>Pause</button>}</div>
+    {job&&<div className="space-y-1 text-xs"><p>Status: {job.status} · {job.stage} · {job.processed_seconds}/{job.duration_seconds||0} seconds · {job.calls} provider calls reserved</p>{job.duration_seconds>0&&<progress className="w-full accent-blue-700" max={job.duration_seconds} value={job.processed_seconds}/>}<p>{job.language?"Language: "+job.language:""} {job.method?" · "+job.method.replaceAll("_"," "):""}</p>{job.analysis&&<details><summary className="cursor-pointer font-semibold">Lesson objectives and extracted transcript</summary><p className="mt-1 font-bold">{job.analysis.topic}</p><p>{job.analysis.summary}</p><ul className="list-disc pl-5">{(job.analysis.objectives||[]).map((objective,i)=><li key={i}>{objective}</li>)}</ul><p className="text-slate-500">Based on {job.analysis.visual_sampled?"transcript and sampled frame observations":"transcript"}; review accuracy before publishing.</p><pre className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap break-words">{job.transcript}</pre></details>}</div>}
+    {message&&<p role="status" className="break-words text-xs">{message}</p>}
+  </div>;
+}
+
 export default function AiAssessmentPanel({ module, sections, resources, onDraft, onReview }) {
   const [config,setConfig] = useState(null);
   const [probing,setProbing] = useState(false);
@@ -215,10 +261,10 @@ export default function AiAssessmentPanel({ module, sections, resources, onDraft
         {settings.placement_type==="resource"&&<Field label="Target resource"><select className={inputClass} value={settings.resource_id} onChange={(e)=>patch("resource_id",e.target.value)} required><option value="">Choose</option>{resources.filter((item)=>["pdf","video"].includes(item.type)).map((item)=><option key={item.id} value={item.id}>{item.title}</option>)}</select></Field>}
         <Field label="Answer locking"><select className={inputClass} value={settings.answer_lock_mode} onChange={(e)=>patch("answer_lock_mode",e.target.value)}><option value="changeable">Changeable</option><option value="lock">Lock first submitted answers</option></select></Field>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.partial_credit} onChange={(e)=>patch("partial_credit",e.target.checked)} className="h-5 w-5 accent-blue-700"/> Partial marks for multiple-correct answers</label>
-        <div className="min-w-0 space-y-3 sm:col-span-2"><h3 className="font-bold">Actual learning sources</h3><p className="text-xs text-slate-500">Select up to ten resources. Scanned PDFs require OCR. Video text must be a real transcript. Selected learning text and instructions are sent to the configured external AI provider; use only materials approved for that processing.</p>
+        <div className="min-w-0 space-y-3 sm:col-span-2"><h3 className="font-bold">Actual learning sources</h3><p className="text-xs text-slate-500">Select up to ten resources. Scanned PDFs require OCR. For videos, analyze the stored media or provide a verified transcript. Selected learning text and instructions are sent to the configured external AI provider; use only materials approved for that processing.</p>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.include_module_text} onChange={(e)=>patch("include_module_text",e.target.checked)}/> Include module descriptions and overview</label>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={!settings.section_id} checked={settings.include_section_text} onChange={(e)=>patch("include_section_text",e.target.checked)}/> Include selected section content</label>
-          <div className="max-h-80 space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-3 dark:border-slate-700">{eligible.length?eligible.map((item)=><div key={item.id} className="min-w-0"><label className="flex min-h-10 items-start gap-2 text-sm"><input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-blue-700" checked={settings.source_resource_ids.includes(Number(item.id))} disabled={settings.source_resource_ids.length>=10&&!settings.source_resource_ids.includes(Number(item.id))} onChange={(e)=>choose(item.id,e.target.checked)}/><span className="break-words">{item.title} ({item.type})</span></label>{item.type==="video"&&settings.source_resource_ids.includes(Number(item.id))&&<textarea aria-label={"Transcript for "+item.title} className={inputClass} rows={4} maxLength={60000} placeholder="Paste transcript or captions (or use stored transcript if available)" value={settings.video_transcripts[item.id]||""} onChange={(e)=>{const value=e.target.value;setSettings((old)=>({...old,video_transcripts:{...old.video_transcripts,[item.id]:value}}));}}/>}</div>):<p className="text-sm text-slate-500">No eligible resources in this selection.</p>}</div>
+          <div className="max-h-80 space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-3 dark:border-slate-700">{eligible.length?eligible.map((item)=><div key={item.id} className="min-w-0"><label className="flex min-h-10 items-start gap-2 text-sm"><input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-blue-700" checked={settings.source_resource_ids.includes(Number(item.id))} disabled={settings.source_resource_ids.length>=10&&!settings.source_resource_ids.includes(Number(item.id))} onChange={(e)=>choose(item.id,e.target.checked)}/><span className="break-words">{item.title} ({item.type})</span></label>{item.type==="video"&&settings.source_resource_ids.includes(Number(item.id))&&<><VideoSourceAnalysis resource={item}/><textarea aria-label={"Transcript for "+item.title} className={inputClass} rows={4} maxLength={60000} placeholder="Paste transcript or captions (or use stored transcript if available)" value={settings.video_transcripts[item.id]||""} onChange={(e)=>{const value=e.target.value;setSettings((old)=>({...old,video_transcripts:{...old.video_transcripts,[item.id]:value}}));}}/></>}</div>):<p className="text-sm text-slate-500">No eligible resources in this selection.</p>}</div>
         </div>
         <Field label="Upload plain-text learning material" wide><input className={inputClass} type="file" accept=".txt,text/plain" onChange={readMaterial}/></Field>
         <Field label="Custom learning text" wide><textarea className={inputClass} rows={5} maxLength={60000} value={settings.custom_material} onChange={(e)=>patch("custom_material",e.target.value)}/></Field>

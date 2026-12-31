@@ -333,3 +333,18 @@ test('timed questions are not displayed until a server-started attempt returns t
   assert.equal(view.container.querySelectorAll('fieldset input[type="radio"]').length,4);
   assert.match(view.container.textContent,/Time remaining:/);
 });
+
+test('switching to an approved Urdu assessment keeps canonical selections and the same question IDs', async () => {
+  const loadedTest={...baseTest,translations:{ur:{title:'اردو امتحان',description:'ہدایات',questions:{17:{question:'پہلا جواب منتخب کریں۔',options:['الف','ب']},29:{question:'دوسرا جواب منتخب کریں۔',options:['ج','د']}}}}};
+  const view=await renderCourse({loadedTest});
+  await click(view.container.querySelector('input[name="q-17-5"][value="Alpha"]'));
+  const select=view.container.querySelector('select[aria-label="Assessment language"]');
+  assert.ok(select);
+  await act(async()=>{select.value='ur';select.dispatchEvent(new window.Event('change',{bubbles:true}));});
+  assert.match(view.container.textContent,/اردو امتحان/);
+  assert.match(view.container.textContent,/پہلا جواب منتخب کریں/);
+  assert.equal(view.container.querySelector('input[name="q-17-5"][value="Alpha"]').checked,true);
+  await click(view.container.querySelector('input[name="q-29-5"][value="Delta"]'));
+  await click(button(view.container,'Submit test'));
+  assert.deepEqual(view.submissions[0],{id:5,answers:{17:'Alpha',29:'Delta'}});
+});

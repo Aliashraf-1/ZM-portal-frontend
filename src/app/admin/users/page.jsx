@@ -5,6 +5,7 @@ import { Check, Clock3, LoaderCircle, ShieldCheck, UserRound, CalendarDays, Laye
 import { deleteUser, getAllUsers, getUserDetail } from "@/lib/auth";
 import { getRoles, syncUserRoles } from "@/lib/content";
 import { ActivityTrendChart, CompletionDonut, TimePerModuleChart } from "@/components/ProgressCharts";
+import UserActivityPanel from "@/components/UserActivityPanel";
 
 function formatDate(value) {
   if (!value) return "—";
@@ -27,6 +28,16 @@ function formatTime(seconds) {
 
 export default function AdminUsersPage() {
   const [users, setUsers] = useState([]);
+  const [search,setSearch]=useState("");
+  const [roleFilter,setRoleFilter]=useState("all");
+  const [progressFilter,setProgressFilter]=useState("all");
+  const filteredUsers=users.filter(user=>{
+    const match=(String(user.name)+" "+String(user.email)).toLowerCase().includes(search.trim().toLowerCase());
+    const role=roleFilter==="all"||user.role===roleFilter;
+    const complete=user.modulesTotal>0&&user.modulesCompleted>=user.modulesTotal;
+    const progress=progressFilter==="all"||(progressFilter==="completed"&&complete)||(progressFilter==="incomplete"&&!complete)||(progressFilter==="no_activity"&&!user.lastLearningActivity);
+    return match&&role&&progress;
+  });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState(null);
@@ -55,7 +66,7 @@ export default function AdminUsersPage() {
     getRoles().then(setAllRoles).catch(() => setAllRoles([]));
   }, []);
 
-  const openDetail = async (user) => {
+  const openDetail = useCallback(async (user) => {
     const epoch = ++detailEpoch.current;
     setDetailLoading(true);
     setError("");
@@ -72,7 +83,13 @@ export default function AdminUsersPage() {
     } finally {
       if (epoch === detailEpoch.current) setDetailLoading(false);
     }
-  };
+  }, []);
+
+  // Notifications link directly to the authorized user's existing detail view.
+  useEffect(()=>{
+    const id=new URLSearchParams(window.location.search).get("user");
+    if(id&&/^\d+$/.test(id))openDetail({id:Number(id)});
+  },[openDetail]);
 
   const closeDetail = () => {
     detailEpoch.current += 1;
@@ -133,6 +150,7 @@ export default function AdminUsersPage() {
           </div>
         </div>
 
+        <UserActivityPanel key={user.id} userId={user.id}/>
         {user.role !== "admin" && (
           <div className="mb-6 rounded-2xl border border-indigo-100 bg-indigo-50/50 p-5">
             <p className="text-xs font-bold uppercase tracking-[0.16em] text-indigo-700">Assigned roles</p>
@@ -163,7 +181,8 @@ export default function AdminUsersPage() {
           <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-lg shadow-blue-950/5 backdrop-blur dark:border-slate-700/60 dark:bg-slate-800/80"><p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-blue-700 dark:text-blue-400"><CalendarDays size={14} /> Joined</p><p className="mt-2 text-2xl font-black text-slate-900 dark:text-slate-100">{formatDate(user.createdAt)}</p></div>
         </div>
 
-        <h3 className="mb-3 text-lg font-black text-slate-950 dark:text-slate-100">Time per module</h3>
+        <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{[["PDF learning time",summary.pdfSeconds==null?"Not recorded":formatTime(summary.pdfSeconds)],["Video learning time",summary.videoSeconds==null?"Not recorded":formatTime(summary.videoSeconds)],["Modules in progress",summary.modulesInProgress??"—"],["Locked / pending modules",summary.modulesLocked==null?"—":summary.modulesLocked+" / "+summary.modulesPending],["Passed attempts",summary.attemptsPassed??"—"],["Failed attempts",summary.attemptsFailed??"—"],["Pending reviews",summary.pendingReviews??"—"],["Last recorded learning",formatDateTime(summary.lastLearningActivity)]].map(([label,value])=><div key={label} className="min-w-0 rounded-xl border border-slate-200 bg-white/80 p-3 dark:border-slate-700 dark:bg-slate-800"><p className="text-xs text-slate-500 dark:text-slate-300">{label}</p><p className="mt-1 break-words font-bold">{value}</p></div>)}</div>
+        <h3 className="mb-3 text-lg font-black text-slate-950 dark:text-slate-100">Assigned modules and recorded history</h3>
         <div className="mb-8 space-y-6">
           <div className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-700/60 dark:bg-slate-800/80">
             <p className="mb-4 text-xs font-bold uppercase tracking-wide text-slate-400">Progress chart</p>
@@ -175,25 +194,26 @@ export default function AdminUsersPage() {
                 <div className="min-w-0"><h4 className="truncate font-extrabold text-slate-900 dark:text-slate-100">{module.title}</h4><p className="text-xs text-slate-500 dark:text-slate-400">{module.slug} · target {module.estimatedMinutes} min</p></div>
                 <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
                   <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-3 py-1.5 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300"><Clock3 size={12} /> {formatTime(module.seconds)}</span>
-                  {module.completed ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1.5 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">Completed {formatDate(module.completedAt)}</span> : <span className="rounded-full bg-slate-100 px-3 py-1.5 text-slate-600 dark:bg-slate-700 dark:text-slate-300">{module.testRequired && !module.testPassed ? "Test pending" : "In progress"}</span>}
+                  {module.completed ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1.5 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">Completed {formatDate(module.completedAt)}</span> : <span className="rounded-full bg-slate-100 px-3 py-1.5 text-slate-600 dark:bg-slate-700 dark:text-slate-300">{module.status==="historical"?"Historical / no longer assigned":module.status==="locked"?"Locked":module.status==="pending"?"Not started":module.testRequired && !module.testPassed ? "Test pending" : "In progress"}</span>}
                   {module.testRequired && <span className={`rounded-full px-3 py-1.5 ${module.testPassed ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300" : "bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"}`}>{module.testPassed ? `Test ${module.testScore}%` : "Test not passed"}</span>}
                 </div>
               </div>
               {/* Loading/completion bar for the module */}
               <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-700">
-                <div className={`h-full rounded-full ${module.completed ? "bg-emerald-500" : "bg-gradient-to-r from-blue-700 to-cyan-500"}`} style={{ width: `${Math.min(100, Math.round((module.seconds / (module.estimatedMinutes * 60)) * 100))}%` }} />
+                <div className={`h-full rounded-full ${module.completed ? "bg-emerald-500" : "bg-gradient-to-r from-blue-700 to-cyan-500"}`} style={{ width: `${module.estimatedMinutes>0?Math.min(100, Math.round((module.seconds / (module.estimatedMinutes * 60)) * 100)):(module.completed?100:0)}%` }} />
               </div>
+              {module.sections?.length>0&&<details className="mt-4"><summary className="cursor-pointer text-sm font-semibold">Section progress ({module.sections.length})</summary><div className="mt-2 space-y-2">{module.sections.map(section=><div key={section.id} className="flex flex-wrap justify-between gap-2 rounded-lg bg-slate-50 p-3 text-xs dark:bg-slate-700/50"><span className="min-w-0 break-words font-semibold">{section.title}</span><span>{formatTime(section.seconds)} / {section.requiredMinutes}m · {String(section.status).replaceAll("_"," ")}</span></div>)}</div></details>}
               {module.documents?.length > 0 && (
                 <div className="mt-4">
-                  <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-slate-400">Documents under this module</p>
+                  <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-slate-400">PDFs, videos and other resources</p>
                   <div className="space-y-2">
                     {module.documents.map((doc) => (
-                      <div key={doc.id} className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 px-3 py-2 text-sm dark:bg-slate-700/50">
-                        <span className="min-w-0 truncate font-semibold text-slate-700 dark:text-slate-200">{doc.title} <span className="text-xs text-slate-400">({doc.type})</span></span>
+                      <div key={doc.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 px-3 py-2 text-sm dark:bg-slate-700/50">
+                        <span className="min-w-0 break-words font-semibold text-slate-700 dark:text-slate-200">{doc.title} <span className="text-xs text-slate-400">({doc.type}{doc.sectionTitle?" · "+doc.sectionTitle:""})</span></span>
                         <span className="flex shrink-0 items-center gap-2 text-xs font-semibold">
                           <span className="text-blue-700 dark:text-blue-300">{formatTime(doc.seconds)}</span>
                           {doc.requiredMinutes > 0 && <span className="text-slate-400">/ {doc.requiredMinutes}m</span>}
-                          {doc.completed ? <span className="text-emerald-700 dark:text-emerald-300">✓</span> : <span className="text-slate-400">…</span>}
+                          <span className={doc.completed?"text-emerald-700 dark:text-emerald-300":"text-slate-500 dark:text-slate-300"}>{doc.status?doc.status.replaceAll("_"," "):doc.completed?"Completed":"Pending"}</span>
                         </span>
                       </div>
                     ))}
@@ -217,8 +237,8 @@ export default function AdminUsersPage() {
                     <p className="mt-1 text-xs text-slate-500">{attempt.courseTitle || "Archived module"} · Attempt {attempt.attemptNumber} · {formatDateTime(attempt.submittedAt)}</p>
                   </div>
                   <div className="text-right">
-                    <span className={`rounded-full px-3 py-1.5 text-xs font-bold ${attempt.passed ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>{attempt.passed ? "Passed" : "Not passed"} · {Number(attempt.score).toFixed(2).replace(/\.00$/, "")}%</span>
-                    <p className="mt-2 text-xs text-slate-500">{attempt.pointsEarned} / {attempt.pointsTotal} points</p>
+                    <span className={`rounded-full px-3 py-1.5 text-xs font-bold ${attempt.passed ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>{attempt.status==="pending_review"?"Pending review":attempt.passed?"Passed":"Not passed"}{attempt.status==="pending_review"?"":" · "+Number(attempt.score).toFixed(2).replace(/\.00$/, "")+"%"}</span>
+                    <p className="mt-2 text-xs text-slate-500">{attempt.status==="pending_review"?"Awaiting final marks":attempt.pointsEarned+" / "+attempt.pointsTotal+" points"}</p>
                   </div>
                 </div>
                 {Array.isArray(attempt.questions) && attempt.questions.length > 0 && (
@@ -241,7 +261,7 @@ export default function AdminUsersPage() {
           </div>
         </section>
 
-        <h3 className="mb-3 text-lg font-black text-slate-950 dark:text-slate-100">Visit frequency</h3>
+        <h3 className="mb-3 text-lg font-black text-slate-950 dark:text-slate-100">Recorded learning activity</h3>
         <div className="mb-6"><ActivityTrendChart visits={visits} /></div>
         <div className="space-y-3">
           {visits.length === 0 && <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 px-6 py-10 text-center text-sm text-slate-500">No module visits recorded yet.</div>}
@@ -249,7 +269,7 @@ export default function AdminUsersPage() {
             <div key={visit.moduleId} className="rounded-2xl border border-white/80 bg-white/80 p-5 shadow-sm backdrop-blur">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0"><h4 className="truncate font-extrabold text-slate-900">{visit.moduleTitle}</h4><p className="text-xs text-slate-500">{visit.moduleSlug}</p></div>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700"><CalendarDays size={13} /> {visit.visitCount} visits</span>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700"><CalendarDays size={13} /> {visit.visitCount} activity samples</span>
               </div>
               <p className="mt-2 text-xs text-slate-500">First: {formatDateTime(visit.firstVisitAt)} · Last: {formatDateTime(visit.lastVisitAt)}</p>
               {visit.timestamps.length > 0 && (
@@ -267,12 +287,13 @@ export default function AdminUsersPage() {
 
   return (
     <div>
-      <div id="results" className="mb-6 scroll-mt-20"><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Accounts</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">Users</h2><p className="mt-2 text-sm text-slate-500">Detailed training overview for each user. Click a user to see time spent, modules completed, and visit frequency.</p></div>
+      <div id="results" className="mb-6 scroll-mt-20"><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Accounts</p><h2 className="mt-1 text-2xl font-black tracking-tight text-slate-950">Users</h2><p className="mt-2 text-sm text-slate-500">Detailed training overview for each user, including assigned modules, recorded learning time, attempts and activity.</p></div>
       {error && <div className="mb-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">{error}</div>}
-      {loading ? <div className="rounded-2xl bg-white/70 p-10 text-center text-sm text-slate-500">Loading users…</div> : users.length ? <div className="overflow-hidden rounded-3xl border border-white/80 bg-white/80 shadow-lg shadow-blue-950/5">
+      <div className="mb-4 flex flex-wrap gap-3"><input aria-label="Search users" className="min-h-11 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-800" placeholder="Search name or email" value={search} onChange={e=>setSearch(e.target.value)}/><select aria-label="Filter account role" className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 dark:bg-slate-800" value={roleFilter} onChange={e=>setRoleFilter(e.target.value)}><option value="all">All account roles</option><option value="admin">Administrators</option><option value="user">Learners</option></select><select aria-label="Filter learning progress" className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 dark:bg-slate-800" value={progressFilter} onChange={e=>setProgressFilter(e.target.value)}><option value="all">All progress</option><option value="completed">Completed assigned modules</option><option value="incomplete">Incomplete</option><option value="no_activity">No recorded learning activity</option></select></div>
+      {loading ? <div className="rounded-2xl bg-white/70 p-10 text-center text-sm text-slate-500">Loading users…</div> : filteredUsers.length ? <div className="overflow-hidden rounded-3xl border border-white/80 bg-white/80 shadow-lg shadow-blue-950/5">
         <div className="hidden grid-cols-[1.2fr_1.5fr_0.7fr_1fr_1fr_1fr] gap-4 border-b border-slate-100 bg-slate-50/80 px-5 py-3 text-xs font-bold uppercase tracking-wide text-slate-500 md:grid"><span>Name</span><span>Email</span><span>Role</span><span>Joined</span><span>Time</span><span>Modules</span></div>
         <div className="divide-y divide-slate-100">
-          {users.map((user) => (
+          {filteredUsers.map((user) => (
             <button key={user.id} type="button" onClick={() => openDetail(user)} className="grid w-full gap-2 px-5 py-4 text-left md:grid-cols-[1.2fr_1.5fr_0.7fr_1fr_1fr_1fr] md:items-center md:gap-4 hover:bg-blue-50/40">
               <div className="flex items-center gap-2 font-bold text-slate-900"><UserRound size={16} className="text-blue-700" /> {user.name}</div>
               <div className="break-all text-sm text-slate-600">{user.email}</div>
@@ -283,7 +304,7 @@ export default function AdminUsersPage() {
             </button>
           ))}
         </div>
-      </div> : <div className="rounded-3xl border border-dashed border-slate-300 bg-white/60 px-6 py-14 text-center text-sm text-slate-500">No user records returned.</div>}
+      </div> : <div className="rounded-3xl border border-dashed border-slate-300 bg-white/60 px-6 py-14 text-center text-sm text-slate-500">No user records match the current filters.</div>}
       {detailLoading && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/40"><div className="h-8 w-8 animate-spin rounded-full border-4 border-blue-100 border-t-blue-600" /></div>}
     </div>
   );
