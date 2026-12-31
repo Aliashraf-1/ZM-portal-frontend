@@ -102,6 +102,7 @@ export async function relayUpload(request, { fetcher = fetch, origin = process.e
   if (upstream.status >= 500) return fail("The Laravel upload service returned HTTP " + upstream.status + ". Check the upload reference in the backend logs.", 502, { upstream_status: upstream.status });
   if (!upstream.ok) {
     if (!object && upstream.status === 404) return fail("The upload backend returned a non-JSON not-found page; the saved upload could not be checked.", 502, { upstream_status: 404 });
+    if (operation.kind === "receipt" && upstream.status === 404 && payload?.message !== "No completed upload was found for this reference.") return fail("The backend could not verify this upload reference. Keep the original reference; do not start another upload.", 502, { upstream_status: 404 });
     const fallback = upstream.status === 401 ? "Your session has expired. Please sign in again."
       : upstream.status === 413 ? "The upload part exceeds the backend hosting limit."
       : "The upload backend rejected the request (HTTP " + upstream.status + ").";
