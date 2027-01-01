@@ -16,6 +16,9 @@ export const metadata = {
     template: "%s | Zameen Dost",
   },
   description: "Real estate operations, training, and career applications with Zameen Dost.",
+  icons: {
+    icon: [{ url: "/zd-logo-header.webp", type: "image/webp" }],
+  },
 };
 
 // Apply the saved/system theme before React hydrates to avoid a flash of the wrong theme.
