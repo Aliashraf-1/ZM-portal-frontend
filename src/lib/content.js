@@ -637,6 +637,86 @@ export async function syncUserRoles(userId, roleIds) {
 
 // ---- AI test generation (#2) ----
 
+/**
+ * Prepare actual video evidence before creating an assessment job. This is
+ * deliberately separate from question generation and never fabricates a
+ * transcript from a filename or URL. Already-saved evidence requires no new
+ * media transfer. Each paid analysis step is explicitly authorized and saved.
+ */
+export async function prepareAssessmentVideoSources({
+  resources, transcripts = {}, token = getApiToken(), active = () => true,
+  onStatus = () => {}, confirm = message => window.confirm(message),
+  wait = ms => new Promise(resolve => setTimeout(resolve, ms)),
+}) {
+  const videos = resources.filter(item => item.type === "video" && !String(transcripts[item.id] || "").trim());
+  if (!videos.length) return;
+  const ensureActive = () => {
+    if (!active() || !token || getApiToken() !== token) {
+      throw new Error("The assessment setup was interrupted. Saved video analysis is preserved. Reopen the assessment to continue.");
+    }
+  };
+  const pending = [];
+  const pathFor = resource => "admin/training-resources/" + encodeURIComponent(resource.id) + "/video-analysis";
+  const isReady = data => data?.source_ready === true || (data?.source_ready === undefined && data?.job?.status === "complete");
+  for (const resource of videos) {
+    ensureActive();
+    if (!resource.file_path && !resource.transcript_text) {
+      throw new Error("Add the actual transcript or captions for “" + resource.title + "”. External video links are not automatically downloaded. Upload the original video to Resources to use automatic analysis.");
+    }
+    onStatus("Checking saved lesson content: " + resource.title);
+    try {
+      const response = await apiRequest(pathFor(resource), { auth: token });
+      ensureActive();
+      if (isReady(response)) continue;
+      if (!resource.file_path) throw new Error("This video has no stored file or usable saved transcript.");
+      if (response.job?.status === "complete") throw new Error("The completed analysis does not contain enough usable lesson evidence. Review its content or provide a verified transcript.");
+      pending.push(resource);
+    } catch (cause) {
+      throw new Error(resource.title + ": " + (cause.message || "Could not check video-analysis readiness."));
+    }
+  }
+  if (!pending.length) {
+    onStatus("Saved video lesson content is ready.");
+    return;
+  }
+  ensureActive();
+  if (!confirm("Automatically analyze the following selected training videos before generating the assessment?\n\n" +
+    pending.map(item => item.title).join("\n") +
+    "\n\nThe complete video may be sent to Gemini for temporary processing, or media may be extracted for the configured alternative AI provider. Processing can incur API charges. The original LMS files will not be changed.")) {
+    throw new Error("Video analysis was not authorized. No new video was sent and no assessment was created.");
+  }
+  for (const resource of pending) {
+    const path = pathFor(resource);
+    try {
+      ensureActive();
+      onStatus("Preparing video analysis: " + resource.title);
+      let next = (await apiRequest(path, { method: "POST", auth: token, body: { consent: true, native_video_consent: true } }))?.job;
+      ensureActive();
+      for (let step = 0; next?.status !== "complete"; step++) {
+        if (!next || step >= 240) throw new Error("Analysis is not complete. Reopen the saved video analysis and resume.");
+        const stage = ({ gemini_upload: "Sending complete video to Gemini", gemini_wait: "Gemini is processing video", gemini_extract: "Analyzing speech and visual content", gemini_analyze: "Identifying training objectives", inspect: "Inspecting video", transcribe: "Transcribing video", analyze: "Analyzing lesson objectives" })[next.stage] || "Preparing lesson evidence";
+        onStatus(resource.title + " — " + stage + (next.duration_seconds > 0 ? " (" + next.processed_seconds + "/" + next.duration_seconds + " seconds analyzed)" : ""));
+        ensureActive();
+        // No automatic replay of an ambiguous or failed provider request.
+        next = (await apiRequest(path + "/step", { method: "POST", auth: token, timeoutMs: 210000 }))?.job;
+        ensureActive();
+        if (next?.status === "running") throw new Error("Another analysis step is still running. Check saved progress before retrying.");
+        if (next?.status === "paused") throw new Error(next.message || "Video analysis paused. Resume the saved job before generating questions.");
+        if (next?.status !== "complete") {
+          await wait(Math.max(2200, Math.min(30000, Number(next?.retry_after_ms) || 2200)));
+          ensureActive();
+        }
+      }
+      const verified = await apiRequest(path, { auth: token });
+      ensureActive();
+      if (!isReady(verified)) throw new Error("Video processing finished but usable lesson evidence was not confirmed. No assessment was created.");
+      onStatus("Lesson content saved: " + resource.title);
+    } catch (cause) {
+      throw new Error(resource.title + ": " + (cause.message || "Video analysis could not be completed.") + " Saved analysis remains available; retry to resume.");
+    }
+  }
+}
+
 export async function importPdfQuestions(moduleId, file) {
   if (!file) throw new Error("Choose a PDF file to import.");
   const form = new FormData();

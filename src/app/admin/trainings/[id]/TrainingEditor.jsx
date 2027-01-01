@@ -6,7 +6,7 @@ import { ArrowDown, ArrowUp, CheckCircle2, Clock3, FileText, Image as ImageIcon,
 import {
   createSubmissionReference, createAdminTrainingTest, createTrainingQuestion, createTrainingResource, createTrainingSection,
   deleteAdminTrainingTestById, deleteTrainingQuestion, deleteTrainingResource, deleteTrainingSection,
-  generateAdminTrainingTest, getAdminModule, getAdminTrainingTest, getTrainingResources, getUploadReceipt, importPdfQuestions,
+  generateAdminTrainingTest, prepareAssessmentVideoSources, getAdminModule, getAdminTrainingTest, getTrainingResources, getUploadReceipt, importPdfQuestions,
   reorderTrainingQuestions,
   reorderTrainingResources, reorderTrainingSections, updateAdminTrainingTestById, updateTrainingModule,
   updateTrainingQuestion, updateTrainingResource, updateTrainingSection, uploadTrainingResource,
@@ -75,7 +75,7 @@ function GenerationSources({ resources, value, onChange, disabled, onMessage }) 
 
   return <fieldset disabled={disabled} className="space-y-4 rounded-xl border border-violet-200 bg-violet-50/60 p-4 sm:col-span-2">
     <legend className="px-1 text-sm font-extrabold text-violet-900">AI source material</legend>
-    <p className="text-xs leading-5 text-slate-600">Select up to 10 PDFs or videos. Uploaded PDFs are read automatically. For each video, paste its transcript or upload a caption file. The generated test is saved as a draft for your review.</p>
+    <p className="text-xs leading-5 text-slate-600">Select up to 10 PDFs or videos. Uploaded PDFs are read automatically. Uploaded videos are automatically analyzed after approval when you generate. You may optionally provide a verified transcript; external video links require real lesson content. The generated test is saved as a draft for your review.</p>
     {sources.length === 0 ? <p className="text-sm text-slate-500">Add a PDF or video in Resources before generating a test.</p> : <div className="space-y-3">
       {sources.map((resource) => {
         const selected = value.sourceIds.includes(resource.id);
@@ -86,7 +86,7 @@ function GenerationSources({ resources, value, onChange, disabled, onMessage }) 
             <span><strong>{resource.title}</strong><span className="ml-1 text-xs text-slate-500">({niceType(resource.type)})</span>{needsPdfUpload && <span className="mt-1 block text-xs text-amber-800">Upload this PDF in Resources to use its content for generation.</span>}</span>
           </label>
           {selected && resource.type === "video" && <div className="mt-3 space-y-2">
-            <label className="block"><span className="mb-1 block text-xs font-bold text-slate-600">Transcript for {resource.title}</span><textarea aria-label={`Transcript for ${resource.title}`} rows={5} maxLength={60000} value={value.transcripts[resource.id] || ""} onChange={(event) => setTranscript(resource.id, event.currentTarget.value)} placeholder="Paste the actual spoken content or captions for this video..." className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm leading-6" /></label>
+            <label className="block"><span className="mb-1 block text-xs font-bold text-slate-600">Transcript for {resource.title}</span><textarea aria-label={`Transcript for ${resource.title}`} rows={5} maxLength={60000} value={value.transcripts[resource.id] || ""} onChange={(event) => setTranscript(resource.id, event.currentTarget.value)} placeholder={resource.file_path?"Optional — leave blank to use saved or automatic video analysis":"Paste the actual spoken content or captions for this video..."} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm leading-6" /></label>
             <label className="block"><span className="mb-1 block text-xs text-slate-500">Or upload its transcript / captions (.txt, .vtt, .srt)</span><input type="file" accept=".txt,.vtt,.srt,text/plain,text/vtt" onChange={(event) => readTranscript(event, resource.id)} className="block w-full text-xs text-slate-500 file:mr-2 file:rounded-lg file:border-0 file:bg-violet-50 file:px-3 file:py-2 file:text-violet-700" /></label>
           </div>}
         </div>;
@@ -616,6 +616,8 @@ export default function TrainingEditor({ identifier, assessmentOnly = false, ini
   const [noticeError, setNoticeError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testBusy, setTestBusy] = useState(false);
+  const generationEpoch = useRef(0);
+  useEffect(() => () => { generationEpoch.current++; }, [identifier]);
   const [generation, setGeneration] = useState({ sourceIds: [], transcripts: {}, count: 5, questionType: "multiple_choice" });
   const [newTest, setNewTest] = useState({ title: "", description: "", pass_percentage: 70, placement_type: "module", resource_id: "", section_id: "", duration_minutes: "", max_attempts: "", is_published: false, answer_lock_mode: "changeable" });
 
@@ -709,17 +711,22 @@ export default function TrainingEditor({ identifier, assessmentOnly = false, ini
       return;
     }
     const videos = selectedSources.filter((resource) => resource.type === "video");
-    if (videos.some((resource) => !generation.transcripts[resource.id]?.trim())) {
-      showMessage("Add the actual transcript or captions for every selected video.", true);
+    const needsAnalysis=videos.filter(resource=>!generation.transcripts[resource.id]?.trim());
+    if (needsAnalysis.some(resource=>!resource.file_path&&!resource.transcript_text)) {
+      showMessage("Add the actual transcript or captions for each external video link, or upload its original video to use automatic analysis.", true);
       return;
     }
+    const token=getApiToken(),epoch=++generationEpoch.current;
+    const active=()=>generationEpoch.current===epoch&&getApiToken()===token;
     setTestBusy(true); showMessage("");
     try {
+      if(needsAnalysis.length) await prepareAssessmentVideoSources({resources:needsAnalysis,token,active,onStatus:message=>{if(active())showMessage(message);}});
+      if(!active())return;
       const payload = {
         title: newTest.title || `${module.title} test`,
         placement_type: newTest.placement_type,
         source_resource_ids: generation.sourceIds,
-        video_transcripts: videos.map((resource) => ({ resource_id: resource.id, text: generation.transcripts[resource.id] })),
+        video_transcripts: videos.filter(resource=>generation.transcripts[resource.id]?.trim()).map((resource) => ({ resource_id: resource.id, text: generation.transcripts[resource.id] })),
         count: questionCount,
         question_type: generation.questionType,
         pass_percentage: Number(newTest.pass_percentage) || 70,
@@ -727,11 +734,12 @@ export default function TrainingEditor({ identifier, assessmentOnly = false, ini
       };
       if (newTest.placement_type === "resource") payload.resource_id = newTest.resource_id ? Number(newTest.resource_id) : null;
       const created = await generateAdminTrainingTest(module.id, payload);
+      if(!active())return;
       setTests((current) => [...current, created]);
       setNewTest({ title: `${module.title} test`, description: "", pass_percentage: 70, placement_type: "module", resource_id: "", section_id: "", duration_minutes: "", max_attempts: "", is_published: false, answer_lock_mode: "changeable" });
       showMessage(`Created a draft with ${created.questions?.length || questionCount} questions from the selected PDFs/video transcripts. Review the answers, then publish the test.`);
-    } catch (requestError) { showMessage(requestError.message || "Could not generate the test.", true); }
-    finally { setTestBusy(false); }
+    } catch (requestError) { if(active())showMessage(requestError.message || "Could not generate the test.", true); }
+    finally { if(active())setTestBusy(false); }
   }
 
   async function removeTest(testToRemove) {
@@ -779,7 +787,7 @@ export default function TrainingEditor({ identifier, assessmentOnly = false, ini
         <label className="block"><span className="text-xs font-bold">Duration (minutes, optional)</span><input type="number" min="1" max="240" value={newTest.duration_minutes} onChange={e=>updateFromEvent(e,setNewTest,"duration_minutes")} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3"/></label>
         <label className="block"><span className="text-xs font-bold">Attempt limit (optional)</span><input type="number" min="1" max="100" value={newTest.max_attempts} onChange={e=>updateFromEvent(e,setNewTest,"max_attempts")} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3"/></label>
         <GenerationSources resources={resources} value={generation} onChange={setGeneration} disabled={testBusy} onMessage={showMessage} />
-        <div className="mt-auto flex flex-wrap gap-2 sm:col-span-2"><button type="submit" disabled={testBusy} className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50"><Plus size={16} /> Create test</button><button type="button" onClick={generateTest} disabled={testBusy || generation.sourceIds.length === 0} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-5 py-2.5 text-sm font-bold text-violet-700 disabled:opacity-50" title="Generate questions from the selected PDFs and video transcripts">{testBusy ? <LoaderCircle size={16} className="animate-spin" /> : <Sparkles size={16} />} Generate from PDFs / videos</button></div>
+        <div className="mt-auto flex flex-wrap gap-2 sm:col-span-2"><button type="submit" disabled={testBusy} className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-700 to-cyan-500 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50"><Plus size={16} /> Create test</button><button type="button" onClick={generateTest} disabled={testBusy || generation.sourceIds.length === 0} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-5 py-2.5 text-sm font-bold text-violet-700 disabled:opacity-50" title="Generate questions from PDFs and automatically prepared video lesson content">{testBusy ? <LoaderCircle size={16} className="animate-spin" /> : <Sparkles size={16} />} Generate from PDFs / videos</button></div>
       </form>
       <ImportPdfPanel moduleId={module.id} tests={tests} setTests={setTests} onMessage={showMessage} />
 

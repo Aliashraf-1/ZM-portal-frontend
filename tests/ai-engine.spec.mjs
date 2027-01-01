@@ -52,3 +52,43 @@ test('mobile AI engine saves large batch progress, pauses on quota error and res
   expect(steps).toBe(4);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
 });
+
+test('AI assessment prepares a stored video before creating the question job, without manual captions',async({page})=>{
+  await page.addInitScript((user)=>localStorage.setItem('zd_auth',JSON.stringify({user,token:'fixture-token'})),account);
+  const video={id:32,type:'video',source:'upload',file_path:'training/42/video.mp4',title:'Uploaded video lesson'};
+  let ready=false,starts=0,steps=0,creates=0,approvals=0;
+  page.on('dialog',async dialog=>{expect(dialog.message()).toContain('Uploaded video lesson');expect(dialog.message()).toContain('Gemini');approvals++;await dialog.accept();});
+  await page.route('**/api/**',async route=>{
+    const request=route.request(),path=new URL(request.url()).pathname,method=request.method();
+    if(path==='/api/auth/me')return route.fulfill({json:{user:account}});
+    if(path==='/api/admin/training-modules/42')return route.fulfill({json:{module:moduleFixture}});
+    if(path==='/api/admin/training-modules/42/resources')return route.fulfill({json:{resources:[video]}});
+    if(path==='/api/admin/training-modules/42/test')return route.fulfill({json:{tests:[],test:null}});
+    if(path==='/api/admin/ai-assessments/configuration')return route.fulfill({json:settings});
+    if(path==='/api/admin/training-resources/32/video-analysis'){
+      if(method==='GET')return route.fulfill({json:{source_ready:ready,job:ready?{id:1,status:'complete',stage:'complete'}:null}});
+      starts++;expect(request.postDataJSON()).toMatchObject({consent:true,native_video_consent:true});
+      return route.fulfill({json:{job:{id:1,status:'ready',stage:'gemini_upload'}}});
+    }
+    if(path==='/api/admin/training-resources/32/video-analysis/step'){
+      steps++;ready=true;return route.fulfill({json:{job:{id:1,status:'complete',stage:'complete'}}});
+    }
+    if(path==='/api/admin/training-modules/42/ai-jobs'){
+      if(method==='GET')return route.fulfill({json:{jobs:[]}});
+      creates++;expect(ready).toBe(true);
+      expect(request.postDataJSON()).toMatchObject({source_resource_ids:[32],video_transcripts:[]});
+      return route.fulfill({status:201,json:{job:job(25,'complete')}});
+    }
+    return route.fulfill({status:404,json:{message:'Unmocked fixture endpoint '+path}});
+  });
+  await page.goto('/admin/trainings/42');
+  await page.getByRole('tab',{name:'AI Assessment Engine'}).click();
+  await expect(page.getByText('Provider settings present')).toBeVisible();
+  await page.getByRole('checkbox',{name:'Uploaded video lesson (video)',exact:true}).check();
+  await page.getByRole('button',{name:'Generate AI assessment',exact:true}).click();
+  await expect(page.getByText('25 / 25 questions validated and saved')).toBeVisible();
+  expect({starts,steps,creates,approvals}).toEqual({starts:1,steps:1,creates:1,approvals:1});
+  await page.getByRole('button',{name:'Generate AI assessment',exact:true}).click();
+  await expect.poll(()=>creates).toBe(2);
+  expect({starts,steps,approvals}).toEqual({starts:1,steps:1,approvals:1});
+});
