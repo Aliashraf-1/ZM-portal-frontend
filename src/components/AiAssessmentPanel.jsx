@@ -31,7 +31,7 @@ function VideoSourceAnalysis({ resource }) {
     const url="admin/training-resources/"+resource.id+"/video-analysis";
     setBusy(true);setMessage("");
     try{
-      const response=process?await apiRequest(url,{method:"POST",auth:token,body:{consent:true}}):await apiRequest(url,{auth:token});
+      const response=process?await apiRequest(url,{method:"POST",auth:token,body:{consent:true,native_video_consent:true}}):await apiRequest(url,{auth:token});
       if(!valid())return;
       let next=response.job;setJob(next);
       if(!next){setMessage("No saved analysis yet.");return;}
