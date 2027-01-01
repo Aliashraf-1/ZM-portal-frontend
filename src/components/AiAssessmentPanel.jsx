@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { apiRequest, getApiToken } from "@/lib/api";
-import { createSubmissionReference } from "@/lib/content";
+import { createSubmissionReference, prepareAssessmentVideoSources } from "@/lib/content";
 
 export const AI_TYPES = [
   ["multiple_choice","Multiple choice"], ["multiple_select","Multiple correct answers"],
@@ -169,9 +169,18 @@ export default function AiAssessmentPanel({ module, sections, resources, onDraft
     delete payload.format;
     const signature=JSON.stringify(payload);
     if(pendingStart.current&&pendingStart.current.signature!==signature){setError("A previous start request is unconfirmed. Check recent jobs before changing the request.");setBusy(false);return;}
-    const reference=pendingStart.current?.id||createSubmissionReference();
-    pendingStart.current={id:reference,signature};
+    const previous=pendingStart.current;
+    const reference=previous?.id||createSubmissionReference();
     try{
+      // Reconcile an uncertain existing generation request by its original ID.
+      // For a fresh job, complete any missing video analysis before posting it.
+      if(!previous){
+        await prepareAssessmentVideoSources({resources:selected,transcripts:settings.video_transcripts,token,
+          active:()=>validSession(token,epoch),onStatus:message=>{if(validSession(token,epoch))setStatus(message);}});
+        if(!validSession(token,epoch))return;
+      }
+      pendingStart.current={id:reference,signature};
+      setStatus("Learning sources are ready. Generating assessment questions…");
       const response=await apiRequest("admin/training-modules/"+module.id+"/ai-jobs",{method:"POST",auth:token,body:{...payload,request_id:reference},timeoutMs:110000});
       if(!validSession(token,epoch))return;
       pendingStart.current=null;
@@ -261,10 +270,10 @@ export default function AiAssessmentPanel({ module, sections, resources, onDraft
         {settings.placement_type==="resource"&&<Field label="Target resource"><select className={inputClass} value={settings.resource_id} onChange={(e)=>patch("resource_id",e.target.value)} required><option value="">Choose</option>{resources.filter((item)=>["pdf","video"].includes(item.type)).map((item)=><option key={item.id} value={item.id}>{item.title}</option>)}</select></Field>}
         <Field label="Answer locking"><select className={inputClass} value={settings.answer_lock_mode} onChange={(e)=>patch("answer_lock_mode",e.target.value)}><option value="changeable">Changeable</option><option value="lock">Lock first submitted answers</option></select></Field>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.partial_credit} onChange={(e)=>patch("partial_credit",e.target.checked)} className="h-5 w-5 accent-blue-700"/> Partial marks for multiple-correct answers</label>
-        <div className="min-w-0 space-y-3 sm:col-span-2"><h3 className="font-bold">Actual learning sources</h3><p className="text-xs text-slate-500">Select up to ten resources. Scanned PDFs require OCR. For videos, analyze the stored media or provide a verified transcript. Selected learning text and instructions are sent to the configured external AI provider; use only materials approved for that processing.</p>
+        <div className="min-w-0 space-y-3 sm:col-span-2"><h3 className="font-bold">Actual learning sources</h3><p className="text-xs text-slate-500">Select up to ten resources. Scanned PDFs require OCR. For uploaded videos, Generate AI assessment automatically prepares missing lesson analysis after your approval. Existing analysis is reused. A verified transcript is optional; external video links still require real lesson content. Selected learning text and instructions are sent to the configured external AI provider; use only materials approved for that processing.</p>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.include_module_text} onChange={(e)=>patch("include_module_text",e.target.checked)}/> Include module descriptions and overview</label>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={!settings.section_id} checked={settings.include_section_text} onChange={(e)=>patch("include_section_text",e.target.checked)}/> Include selected section content</label>
-          <div className="max-h-80 space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-3 dark:border-slate-700">{eligible.length?eligible.map((item)=><div key={item.id} className="min-w-0"><label className="flex min-h-10 items-start gap-2 text-sm"><input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-blue-700" checked={settings.source_resource_ids.includes(Number(item.id))} disabled={settings.source_resource_ids.length>=10&&!settings.source_resource_ids.includes(Number(item.id))} onChange={(e)=>choose(item.id,e.target.checked)}/><span className="break-words">{item.title} ({item.type})</span></label>{item.type==="video"&&settings.source_resource_ids.includes(Number(item.id))&&<><VideoSourceAnalysis resource={item}/><textarea aria-label={"Transcript for "+item.title} className={inputClass} rows={4} maxLength={60000} placeholder="Paste transcript or captions (or use stored transcript if available)" value={settings.video_transcripts[item.id]||""} onChange={(e)=>{const value=e.target.value;setSettings((old)=>({...old,video_transcripts:{...old.video_transcripts,[item.id]:value}}));}}/></>}</div>):<p className="text-sm text-slate-500">No eligible resources in this selection.</p>}</div>
+          <div className="max-h-80 space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-3 dark:border-slate-700">{eligible.length?eligible.map((item)=><div key={item.id} className="min-w-0"><label className="flex min-h-10 items-start gap-2 text-sm"><input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-blue-700" checked={settings.source_resource_ids.includes(Number(item.id))} disabled={settings.source_resource_ids.length>=10&&!settings.source_resource_ids.includes(Number(item.id))} onChange={(e)=>choose(item.id,e.target.checked)}/><span className="break-words">{item.title} ({item.type})</span></label>{item.type==="video"&&settings.source_resource_ids.includes(Number(item.id))&&<><VideoSourceAnalysis resource={item}/><textarea aria-label={"Transcript for "+item.title} className={inputClass} rows={4} maxLength={60000} placeholder="Optional for uploaded videos: override automatic analysis with a verified transcript" value={settings.video_transcripts[item.id]||""} onChange={(e)=>{const value=e.target.value;setSettings((old)=>({...old,video_transcripts:{...old.video_transcripts,[item.id]:value}}));}}/></>}</div>):<p className="text-sm text-slate-500">No eligible resources in this selection.</p>}</div>
         </div>
         <Field label="Upload plain-text learning material" wide><input className={inputClass} type="file" accept=".txt,text/plain" onChange={readMaterial}/></Field>
         <Field label="Custom learning text" wide><textarea className={inputClass} rows={5} maxLength={60000} value={settings.custom_material} onChange={(e)=>patch("custom_material",e.target.value)}/></Field>
